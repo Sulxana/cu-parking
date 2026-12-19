@@ -10,6 +10,7 @@ let role = store.get('cu-role', 'driver');
 let userId = +store.get('cu-user', '1');
 let seenReceipt = +store.get('cu-receipt', '0');
 let S = null, sel = null, eta = null, gateResult = null, guestOpen = false;
+let best = null;   // ranked best spots from the Search module (A*)
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const haptic = () => { try { navigator.vibrate?.(8) } catch (e) {} };
 
@@ -140,7 +141,7 @@ const endPtr = e => {
     const now = performance.now(), [x, y] = rel(e);
     if (g.spot) pickSpot(g.spot);
     else if (now - lastTap < 300) { zoomAt(1, x, y); const [wx, wy] = toWorld(x, y); const w = cam.w / 1.8; const h = camH(w); flyTo({ w, cx: wx - (x / vw - .5) * w, cy: wy - (y / vh - .5) * h }, 300); }
-    else if (sel) { sel = null; eta = null; syncSpots(); render(true); }
+    else if (sel) { sel = null; eta = null; syncSpots(); drawRoute(); render(true); }
     lastTap = now;
   } else if (g.moved && !reduced) {                                            // inertia
     let vx = g.vx, vy = g.vy, last = performance.now();
@@ -211,7 +212,7 @@ function carShape(s) {
 function drawMap() {
   if (!S) return;
   svg.setAttribute('aria-label', t('map_label'));
-  svg.innerHTML = `<g>${drawBase()}</g><g id="spots">${S.spots.map(s => {
+  svg.innerHTML = `<g>${drawBase()}</g><g id="route"></g><g id="spots">${S.spots.map(s => {
     const pts = s.pts.map(q => q.join(',')).join(' ');
     const [cx, cy] = spotCenter(s.id);
     const tag = s.type === 'vip' ? `<text class="stag vip" x="${cx}" y="${cy + 8}">VIP</text>` : s.type === 'disabled' ? `<text class="stag dis" x="${cx}" y="${cy + 9}">♿</text>` : s.type === 'staff' ? `<text class="stag vip" x="${cx}" y="${cy + 8}">STAFF</text>` : '';
@@ -219,7 +220,45 @@ function drawMap() {
   }).join('')}</g>`;
   spotEls = {};
   svg.querySelectorAll('.spot').forEach(el => spotEls[el.dataset.id] = el);
-  syncSpots();
+  syncSpots(); drawRoute();
+}
+/* the A* route from the gate to the chosen best spot */
+function drawRoute() {
+  const g = $('route'); if (!g) return;
+  const r = best && sel && best.find(b => b.spot === sel);
+  if (!r || role !== 'driver') { g.innerHTML = ''; return; }
+  const pts = r.path.map(p => p.join(',')).join(' '), end = r.path[r.path.length - 1];
+  g.innerHTML = `<polyline class="route-bg" points="${pts}"/><polyline class="route" points="${pts}"/><circle class="route-end" cx="${end[0]}" cy="${end[1]}" r="4"/>`;
+}
+async function getBest() {
+  haptic();
+  const j = await (await fetch('/api/best?user_id=' + userId)).json();
+  if (!j.ok || !j.best.length) { toast(t('none_free')); return; }
+  best = j.best; sel = best[0].spot; eta = null;
+  syncSpots(); drawRoute(); render(true);
+  requestAnimationFrame(() => fitPoints(best[0].path));
+}
+function fitPoints(pts) {
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), pad = 40;
+  const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+  const visH = Math.max(.25, (vh - topInset() - bottomInset()) / vh);
+  const w = Math.max(MIN_W, x1 - x0, (y1 - y0) * vw / vh / visH);
+  const visMid = (topInset() + (vh - topInset() - bottomInset()) / 2) / vh;
+  flyTo({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 - (visMid - .5) * camH(w), w }, 520);
+}
+function zoneStats() {
+  const z = {};
+  for (const s of S.spots) { (z[s.zone] ||= { free: 0, pts: [] }); z[s.zone].pts.push(...s.pts); if (s.status === 'free' && canBook(s)) z[s.zone].free++; }
+  return z;
+}
+function flyZone(zone) {
+  haptic();
+  const pts = zoneStats()[zone].pts, xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+  const visH = (vh - topInset() - bottomInset()) / vh;
+  const w = Math.max(150, Math.min(maxW(), (Math.max(...ys) - Math.min(...ys) + 80) * vw / vh / Math.max(.3, visH)));
+  const visMid = (topInset() + (vh - topInset() - bottomInset()) / 2) / vh;
+  flyTo({ cx, cy: cy - (visMid - .5) * camH(w), w });
 }
 function canBook(s) {
   const me = S.users.find(u => u.id === userId); if (!me) return true;
@@ -241,7 +280,7 @@ function syncSpots() {
 function pickSpot(id) {
   haptic();
   sel = sel === id ? null : id; eta = null;
-  syncSpots(); render(true);
+  syncSpots(); drawRoute(); render(true);
   if (sel && role === 'driver') requestAnimationFrame(() => focusSpot(sel, false));
   if (sel && role === 'guard') { const r = $('r-spot'); if (r && [...r.options].some(o => o.value === sel)) { r.value = sel; guestOpen = true; render(true); $('r-spot').value = sel; } }
 }
@@ -280,19 +319,27 @@ function driverView() {
   }
   if (sel) {
     const s = S.spots.find(x => x.id === sel);
-    const head = `<div class="between" style="align-items:flex-start"><div><p class="eyebrow">${t('spot')}${s.type !== 'regular' ? ' · ' + t('type_' + s.type) : ''}</p><p class="title">${s.id}</p></div><button type="button" class="ib-x" data-act="close" aria-label="✕"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button></div>`;
+    const head = `<div class="between" style="align-items:flex-start"><div><p class="eyebrow">${t('z_' + s.zone)}${s.type !== 'regular' ? ' · ' + t('type_' + s.type) : ''}</p><p class="title">${s.id}</p></div><button type="button" class="ib-x" data-act="close" aria-label="✕"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button></div>`;
     if (s.status !== 'free') return ['busy' + s.id, `<div class="card">${head}<p class="mut mt8">${t(s.status === 'parked' ? 'taken' : 'held')}</p></div>`];
     if (!canBook(s)) return ['no' + s.id, `<div class="card">${head}<p class="mut mt8">${t('not_for_you')}</p></div>`];
+    const b = best && best.find(x => x.spot === s.id);
+    const alts = b ? best.filter(x => x.spot !== s.id).map(x => `<button type="button" class="alt" data-alt="${x.spot}">${x.spot}<small>${t('walk_m', { m: x.walk_m })}</small></button>`).join('') : '';
+    const why = b ? `<div class="chips mt12"><span class="chip acc">${b === best[0] ? t('best_tag') : t('others')} · ${t('walk_m', { m: b.walk_m })}</span>${b.preferred ? `<span class="chip">${t('your_type')}</span>` : ''}${alts}</div>` : '';
     const opts = [10, 20, 30, 45, null].map(m => `<button type="button" class="opt ${eta === m ? 'on' : ''}" data-eta="${m ?? ''}" aria-pressed="${eta === m}">${m ?? t('none')}</button>`).join('');
-    return ['spot' + s.id, `<div class="card">${head}
+    return ['spot' + s.id, `<div class="card">${head}${why}
       <p class="h3 mt16">${t('arrive_in')}</p><div class="opts" data-k="opts">${opts}</div>
       <button type="button" class="btn pri full mt16" data-act="book">${t('book_btn')} <span class="price" data-k="rate">${money(S.hold_rate)}${t('per_h')}</span></button>
-      <p class="mut center mt8">${t('price_line')}</p></div>`];
+      <p class="mut center mt8" style="font-size:13px">${t('price_line')}</p></div>`];
   }
-  return ['pick', `<div class="card"><div class="between" style="align-items:center"><div><p class="title" style="font-size:24px">${t('pick_title')}</p><p class="mut" style="margin-top:4px">${t('pick_sub')}</p></div>
-      <div style="text-align:right"><p class="hero" style="font-size:34px" data-k="free">${S.counts.free}</p><p class="mut" style="font-size:12px">${t('avail')}</p></div></div>
-    <div class="chips mt16" data-k="chips"><span class="chip">${t('park_rate', { p: money(S.park_price) })}</span><span class="chip">${t('hold_rate', { p: money(S.hold_rate) })}</span></div>
-    <div class="chips mt8"><span class="chip"><i class="dot d-free"></i>${t('free')}</span><span class="chip"><i class="dot d-hold"></i>${t('hold')}</span><span class="chip"><i class="dot d-park"></i>${t('parked')}</span><span class="chip"><i class="dot d-mine"></i>${t('mine')}</span></div></div>`];
+  const z = zoneStats(), order = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+  const zones = order.filter(k => z[k]).map(k => `<button type="button" class="zchip ${z[k].free ? '' : 'off'}" data-zone="${k}">${t('z_' + k)}<b>${z[k].free}</b></button>`).join('');
+  const freeMine = Object.values(z).reduce((a, v) => a + v.free, 0);
+  return ['pick', `<div class="card">
+    <button type="button" class="btn acc full big" data-act="best" ${freeMine ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z" fill="currentColor"/></svg>${t('best_btn')}</button>
+    <p class="mut center mt8">${t('or_tap')}</p>
+    <div class="between mt16" style="align-items:center"><p class="h3" style="margin:0">${t('zones')}</p><span class="mut" data-k="free">${t('free_n', { n: freeMine })}</span></div>
+    <div class="zones mt8" data-k="zones">${zones}</div>
+    <p class="mut mt12" data-k="prices">${t('park_rate', { p: money(S.park_price) })} · ${t('hold_rate', { p: money(S.hold_rate) })}</p></div>`];
 }
 function feed(n = 12) {
   return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost) })}</li>`).join('')}</ul>`;
@@ -421,9 +468,12 @@ $('panel').addEventListener('click', async e => {
   const me = S.users.find(u => u.id === userId);
   const a = b.dataset.act;
   if (b.dataset.eta !== undefined) { haptic(); eta = b.dataset.eta ? +b.dataset.eta : null; render(true); return; }
-  if (a === 'close') { sel = null; eta = null; render(true); return; }
+  if (a === 'close') { sel = null; eta = null; syncSpots(); drawRoute(); render(true); return; }
+  if (a === 'best') { getBest(); return; }
+  if (b.dataset.zone) { flyZone(b.dataset.zone); return; }
+  if (b.dataset.alt) { pickSpot(b.dataset.alt); return; }
   haptic();
-  if (a === 'book') { const j = await api('/api/book', { user_id: userId, spot_id: sel, eta }); if (j.ok) { sel = null; eta = null; } }
+  if (a === 'book') { const j = await api('/api/book', { user_id: userId, spot_id: sel, eta }); if (j.ok) { sel = null; eta = null; best = null; drawRoute(); } }
   else if (a === 'cancel') await api('/api/cancel', { user_id: userId });
   else if (a === 'gate') await api('/api/gate/enter', { plate: me.plate });
   else if (a === 'leave') await api('/api/gate/exit', { plate: me.plate });

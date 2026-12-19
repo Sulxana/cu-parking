@@ -3,6 +3,10 @@ const I18N = {
   ka: {
     zoom_in: 'გადიდება', zoom_out: 'დაპატარავება', focus: 'ჩემი ადგილი / მთელი რუკა', map_label: 'პარკინგის რუკა. გადაადგილება თითით, გადიდება ორი თითით.',
     no_cars: 'შიგნით მანქანა არ არის', no_arrivals: 'მისვლები ჯერ არ არის', avail: 'თავისუფალი', of_total: '{n} / {t}',
+    best_btn: 'საუკეთესო ადგილი', or_tap: 'ან შეეხე ადგილს რუკაზე', best_tag: 'საუკეთესო', your_type: 'შენი ტიპის',
+    walk_m: '{m} მ ფეხით', drive_m: '{m} მ ჭიშკრიდან', k_angled: 'მარტივი შესვლა', k_perpendicular: 'პერპენდიკულარული', k_parallel: 'პარალელური',
+    others: 'სხვა ვარიანტები', zones: 'ზონები', none_free: 'თავისუფალი ადგილი ახლა არ არის',
+    z_A: 'ჩრდილოეთი', z_B: 'ბაქანი', z_C: 'შშმ', z_D: 'ღობესთან', z_E: 'სამხრეთი', z_F: 'ნაგებობასთან', z_G: 'გალიასთან',
     settings: 'პარამეტრები', view: 'ხედი', role_driver: 'მძღოლი', role_guard: 'დაცვა', role_admin: 'ადმინი',
     demo_user: 'მძღოლი (დემო)', language: 'ენა', theme: 'თემა', light: 'ღია', dark: 'მუქი', done: 'მზადაა',
     min: 'წთ', h: 'სთ', per_h: '/სთ', demo: 'დემო',
@@ -37,6 +41,10 @@ const I18N = {
   en: {
     zoom_in: 'Zoom in', zoom_out: 'Zoom out', focus: 'My spot / whole map', map_label: 'Parking map. Drag to move, pinch to zoom.',
     no_cars: 'No cars inside', no_arrivals: 'No arrivals yet', avail: 'Free spots', of_total: '{n} / {t}',
+    best_btn: 'Best spot', or_tap: 'or tap a spot on the map', best_tag: 'Best', your_type: 'Your type',
+    walk_m: '{m} m walk', drive_m: '{m} m from gate', k_angled: 'Easy to enter', k_perpendicular: 'Perpendicular', k_parallel: 'Parallel',
+    others: 'Other options', zones: 'Zones', none_free: 'No free spots right now',
+    z_A: 'North', z_B: 'Raised pad', z_C: 'Accessible', z_D: 'By the fence', z_E: 'South', z_F: 'By the building', z_G: 'By the cage',
     settings: 'Settings', view: 'View', role_driver: 'Driver', role_guard: 'Security', role_admin: 'Admin',
     demo_user: 'Driver (demo)', language: 'Language', theme: 'Theme', light: 'Light', dark: 'Dark', done: 'Done',
     min: 'min', h: 'h', per_h: '/h', demo: 'demo',

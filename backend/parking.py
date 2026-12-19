@@ -121,15 +121,15 @@ def gate_exit(conn, now, plate):
 
 
 def suggest_spot(conn, allowed_types=("regular",)):
-    """Placeholder until the Search module: first free allowed spot, nearest the gate."""
+    """Best free spot of the allowed types, found by the Search module (A*)."""
+    import json
+    import search
     busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
-    order = ["E", "B", "F", "D", "G", "A", "C"]
-    rows = conn.execute("SELECT * FROM spots").fetchall()
-    rows = sorted(rows, key=lambda r: (order.index(r["zone"]), int(r["id"][1:])))
-    for r in rows:
-        if r["id"] not in busy and r["type"] in allowed_types:
-            return r["id"]
-    return None
+    spots = [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
+              "pts": json.loads(r["pts"])} for r in conn.execute("SELECT * FROM spots")]
+    ranked = search.best_spots(spots, {s["id"] for s in spots} - busy,
+                               lambda s: s["type"] in allowed_types, limit=1)
+    return ranked[0]["spot"] if ranked else None
 
 
 def guard_register(conn, now, plate, guest_name, spot_id=None):

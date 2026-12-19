@@ -9,6 +9,7 @@ from flask import Flask, jsonify, request, send_from_directory
 import db
 import parking
 import pricing
+import search
 from clock import SimClock
 
 STATIC = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -95,6 +96,25 @@ def index():
 def api_state():
     with lock:
         return jsonify(state(request.args.get("user_id", type=int)))
+
+
+@app.get("/api/best")
+def api_best():
+    """Search: the best free spot for this driver, with alternatives."""
+    with lock:
+        user = conn.execute("SELECT * FROM users WHERE id=?", (request.args.get("user_id", type=int),)).fetchone()
+        rows = conn.execute("SELECT * FROM spots").fetchall()
+        spots = [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
+                  "pts": json.loads(r["pts"])} for r in rows]
+        busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
+        free = {s["id"] for s in spots} - busy
+        def preferred(s):
+            if user is None or s["type"] == "regular":
+                return False
+            return bool((s["type"] == "disabled" and user["disabled"]) or (s["type"] == "vip" and user["role"] in ("vip", "guest"))
+                        or (s["type"] == "staff" and user["role"] == "staff"))
+        ranked = search.best_spots(spots, free, lambda s: user is None or parking.can_use(user, s), preferred=preferred)
+    return jsonify({"ok": bool(ranked), "best": ranked})
 
 
 @app.post("/api/book")
