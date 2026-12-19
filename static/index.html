@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#111317">
+<meta name="theme-color" content="#f5f6f8">
 <title>CU Parking</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -12,23 +12,30 @@
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('cu-theme')||'light'}catch(e){}</script>
 </head>
 <body>
-<header class="hdr">
- <div class="brand"><span class="logo">P</span><span class="name">CU Parking</span><span class="role-chip" id="roleChip"></span></div>
+<header class="hdr" id="hdr">
+ <div class="brand pillbox"><span class="logo">P</span><span class="name">CU Parking</span><span class="role-chip" id="roleChip"></span></div>
  <div class="hdr-r">
-  <span class="pill" id="clock"></span>
-  <button type="button" class="ib" id="menuBtn" aria-haspopup="dialog">
-   <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  <span class="pillbox clock" id="clock"></span>
+  <button type="button" class="pillbox ib" id="menuBtn" aria-haspopup="dialog">
+   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
   </button>
  </div>
 </header>
 
 <main class="app" id="app">
- <section class="mapwrap" id="mapwrap"><svg id="map" viewBox="-48 -50 245 1010"></svg></section>
+ <section class="mapwrap" id="mapwrap">
+  <svg id="map" preserveAspectRatio="none" role="application" aria-roledescription="map"></svg>
+  <div class="mapctl" id="mapctl">
+   <button type="button" class="fab" id="zIn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>
+   <button type="button" class="fab" id="zOut"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>
+   <button type="button" class="fab" id="zFocus"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="currentColor"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+  </div>
+ </section>
  <section class="panel" id="panel"></section>
 </main>
 
-<div class="scrim" id="scrim" hidden></div>
-<div class="menu" id="menu" role="dialog" aria-modal="true" aria-labelledby="menuTitle" hidden>
+<div class="scrim" id="scrim"></div>
+<div class="menu" id="menu" role="dialog" aria-modal="true" aria-labelledby="menuTitle" inert>
  <div class="grab"></div>
  <h2 id="menuTitle" data-i18n="settings"></h2>
  <div class="mrow"><span data-i18n="view"></span>
@@ -39,10 +46,10 @@
   </div></div>
  <div class="mrow" id="userRow"><label for="user" data-i18n="demo_user"></label><select id="user"></select></div>
  <div class="mrow"><span data-i18n="language"></span>
-  <div class="seg3" id="langSeg"><button type="button" data-lang="ka">ქართ</button><button type="button" data-lang="en">ENG</button></div></div>
+  <div class="seg3" id="langSeg"><button type="button" data-lang="ka">ქართული</button><button type="button" data-lang="en">English</button></div></div>
  <div class="mrow"><span data-i18n="theme"></span>
   <div class="seg3" id="themeSeg"><button type="button" data-theme="light" data-i18n="light"></button><button type="button" data-theme="dark" data-i18n="dark"></button></div></div>
- <button type="button" class="btn ghost full" id="menuClose" data-i18n="done"></button>
+ <button type="button" class="btn pri full" id="menuClose" data-i18n="done"></button>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>

@@ -1,6 +1,8 @@
 // UI strings in Georgian and English. Short on purpose: one idea per line.
 const I18N = {
   ka: {
+    zoom_in: 'გადიდება', zoom_out: 'დაპატარავება', focus: 'ჩემი ადგილი / მთელი რუკა', map_label: 'პარკინგის რუკა. გადაადგილება თითით, გადიდება ორი თითით.',
+    no_cars: 'შიგნით მანქანა არ არის', no_arrivals: 'მისვლები ჯერ არ არის', avail: 'თავისუფალი', of_total: '{n} / {t}',
     settings: 'პარამეტრები', view: 'ხედი', role_driver: 'მძღოლი', role_guard: 'დაცვა', role_admin: 'ადმინი',
     demo_user: 'მძღოლი (დემო)', language: 'ენა', theme: 'თემა', light: 'ღია', dark: 'მუქი', done: 'მზადაა',
     min: 'წთ', h: 'სთ', per_h: '/სთ', demo: 'დემო',
@@ -33,6 +35,8 @@ const I18N = {
     ev_guest: 'სტუმარი {plate} → {spot}', ev_spot_type: '{spot} · ტიპი შეიცვალა', ev_tariffs: 'ტარიფები შეიცვალა', ev_reset: 'დემო თავიდან',
   },
   en: {
+    zoom_in: 'Zoom in', zoom_out: 'Zoom out', focus: 'My spot / whole map', map_label: 'Parking map. Drag to move, pinch to zoom.',
+    no_cars: 'No cars inside', no_arrivals: 'No arrivals yet', avail: 'Free spots', of_total: '{n} / {t}',
     settings: 'Settings', view: 'View', role_driver: 'Driver', role_guard: 'Security', role_admin: 'Admin',
     demo_user: 'Driver (demo)', language: 'Language', theme: 'Theme', light: 'Light', dark: 'Dark', done: 'Done',
     min: 'min', h: 'h', per_h: '/h', demo: 'demo',
