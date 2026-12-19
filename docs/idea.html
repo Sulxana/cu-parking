@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CU პარკინგის იდეა</title>
+<meta name="claude:search" content="უნივერსიტეტის ჭკვიანი პარკინგის იდეის აღწერა ქართულად: ჯავშანი, რომელიც ადგილის ქირაა ჯავშნის წამიდან, ორი ტარიფი, დატვირთვასა და დროზე დამოკიდებული ფასი. გვერდზე არის ინტერაქტიული მინი-პარკინგი, სადაც ადგილის დაჯავშნა, მისვლა და ქვითრის ნახვა შეიძლება, ფასის კალკულატორი, სტატუსების დიაგრამა და დემოს სცენარი სათამაშო მანქანით. მუქი ასფალტის ფონი, ყვითელი მონიშვნები.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#131518);--ink:light-dark(#15171a,#eceef0);--mut:light-dark(#596069,#a3aab2);--soft:light-dark(#f2f3f5,#1c1f23);--rule:light-dark(#dfe2e6,#2d3136);--asph:#24282d;--yel:#ffcc00;--cor:#ff5c4d;--blu:light-dark(#1d5fd1,#8fb4ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "Noto Sans Georgian",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{line-height:1.12;margin:0 0 .5em;font-weight:800}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.05}
+h2{font-size:clamp(26px,3.2vw,38px);max-width:24ch}
+h3{font-size:19px;font-weight:600;line-height:1.3}
+p{margin:0 0 1em;max-width:68ch}
+.mut{color:var(--mut)}
+.note{font-size:14px;color:var(--mut)}
+.scroll{overflow-x:auto}
+.alt{background:var(--soft)}
+a{color:var(--blu)}
+
+/* hero */
+.hero{background:var(--asph);color:#f2f3f4}
+.hgrid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(24px,4vw,56px);align-items:start}
+@media(max-width:900px){.hgrid{grid-template-columns:minmax(0,1fr)}}
+.meta{font-size:14px;color:#aeb4bb;margin-bottom:18px}
+.lead{font-size:18px;color:#e2e5e8}
+.hero .hint{font-size:14px;color:#aeb4bb;margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0;padding:0;list-style:none}
+.chips li{background:#33383e;border-radius:999px;padding:6px 14px;font-size:14px;color:#e2e5e8}
+.chips b{color:var(--yel);font-weight:600}
+
+/* simulation */
+.sim{display:grid;gap:12px}
+.lot{position:relative;background:#33383e;border-radius:14px;padding:14px 12px 14px 30px}
+.row{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.bay{position:relative;height:88px;border:0;border-right:2px solid #e9ebed;background:transparent;color:#f2f3f4;font-family:inherit;padding:6px 2px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:0;line-height:1.2}
+.row .bay:first-child{border-left:2px solid #e9ebed}
+#rowA .bay{border-top:2px solid #e9ebed}
+#rowB .bay{border-bottom:2px solid #e9ebed;justify-content:flex-end}
+.bay b{font-size:13.5px;font-weight:600;position:relative;z-index:1}
+.bay small{font-size:13px;position:relative;z-index:1;opacity:.9}
+.bay.r{background:var(--yel);color:#15171a}
+.bay.sel{outline:3px solid #fff;outline-offset:-6px}
+.bay:focus-visible{outline:3px solid #8fb4ff;outline-offset:-5px}
+.car{position:absolute;left:20%;right:20%;top:46px;bottom:6px;background:var(--cor);border-radius:10px 10px 7px 7px}
+.car::before{content:"";position:absolute;left:14%;right:14%;top:16%;height:26%;background:rgba(20,24,28,.55);border-radius:4px}
+#rowB .car{top:6px;bottom:46px;border-radius:7px 7px 10px 10px}
+#rowB .car::before{top:auto;bottom:16%}
+.bay.me .car{box-shadow:0 0 0 3px var(--yel)}
+.lane{position:relative;height:60px;background:linear-gradient(90deg,#d9dcdf 50%,transparent 0) 0 50%/28px 2px repeat-x}
+.arm{position:absolute;left:-18px;top:4px;width:7px;height:52px;border-radius:3px;background:repeating-linear-gradient(180deg,var(--cor) 0 9px,#fff 9px 18px);transform-origin:50% 100%;transition:transform .5s}
+.lot.open .arm{transform:rotate(-90deg)}
+.lt{position:absolute;left:4px;top:50%;transform:translateY(-50%);font-size:13px;color:#d4d8dc;background:#33383e;padding:0 8px}
+.cam{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(15,17,20,.94);border:2px solid var(--yel);color:#fff;border-radius:10px;padding:10px 14px;font-size:15px;text-align:center;width:min(88%,340px);display:none;z-index:3}
+.cam.on{display:block}
+.key{font-size:13.5px;color:#aeb4bb;margin:0}
+.panel{background:#2c3136;border-radius:14px;padding:16px 18px}
+.panel h3{margin:0 0 6px;color:#fff}
+.sm{font-size:14.5px;color:#cdd1d5;margin:0 0 12px}
+.big{font-size:30px;font-weight:800;margin:2px 0 10px;color:#fff;line-height:1.1}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.b{min-height:44px;padding:0 16px;border-radius:10px;border:2px solid #cfd3d7;background:transparent;color:#fff;font:600 15px/1.2 "Noto Sans Georgian",system-ui,sans-serif;cursor:pointer}
+.b.pri{background:var(--yel);border-color:var(--yel);color:#15171a}
+.b:focus-visible{outline:3px solid #8fb4ff;outline-offset:2px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:14px;border-top:1px solid #454b52;padding-top:12px}
+.stats span{display:block;font-size:13px;color:#aeb4bb}.stats b{font-size:17px;color:#fff}
+@media(max-width:520px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.seg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:4px 0 10px}
+.seg p{margin:0;height:12px;background:#454b52;border-radius:6px;overflow:hidden}
+.seg i{display:block;height:100%;background:var(--yel)}
+.seg span{display:block;text-align:center;font-size:13px;color:#aeb4bb;margin-top:3px}
+.seg .on span{color:var(--yel);font-weight:600}
+.rc{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid #454b52;color:#e2e5e8}
+.rc.tot{font-weight:800;font-size:19px;border:0;color:#fff}
+.feed{font-size:13.5px;color:#aeb4bb;list-style:none;margin:0;padding:0;display:grid;gap:3px}
+.feed li:first-child{color:#e2e5e8}
+
+/* nav */
+nav.scroll{display:flex;gap:4px 22px;padding:10px max(5vw,16px);border-bottom:1px solid var(--rule);white-space:nowrap}
+nav a{color:var(--ink);text-decoration:none;font-size:15px;font-weight:600;padding:10px 0;flex:none}
+nav a:hover,nav a:focus-visible{text-decoration:underline;text-decoration-color:var(--yel);text-decoration-thickness:3px;text-underline-offset:6px}
+
+/* content */
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:16px}
+.card{background:var(--bg);border:1px solid var(--rule);border-radius:14px;padding:18px 20px}
+.alt .card{border-color:transparent}
+.card h3{margin-bottom:6px}
+.card p{margin:0;font-size:15.5px}
+.tag{display:inline-block;font-size:13px;color:var(--mut);margin-top:10px}
+.new{display:inline-block;font-size:13px;font-weight:600;background:var(--yel);color:#15171a;border-radius:6px;padding:1px 8px;margin-bottom:8px}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:22px 18px;margin-top:8px}
+.step{border-top:3px solid var(--ink);padding-top:12px}
+.step .n{display:inline-grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--yel);color:#15171a;font-weight:800;margin-bottom:8px}
+.step p{font-size:15.5px;margin:0}
+figure{margin:20px 0 0}
+figure svg{display:block;width:100%;height:auto;max-width:900px;color:var(--ink)}
+figcaption{font-size:14px;color:var(--mut);margin-top:10px;max-width:70ch}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);align-items:start}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+
+/* prices */
+.tar{display:flex;align-items:flex-end;gap:4px;height:190px;margin-top:14px}
+.tar>div{display:flex;flex-direction:column;justify-content:flex-end;height:100%}
+.tb{background:var(--ink);color:var(--bg);border-radius:6px 6px 0 0;display:flex;align-items:flex-start;justify-content:center;padding-top:6px;font-weight:600;font-size:14px}
+.tb.pk{background:var(--cor);color:#15171a}
+.tar span{font-size:13px;color:var(--mut);margin-top:6px;line-height:1.3}
+.formula{font-size:clamp(19px,2.4vw,26px);font-weight:800;line-height:1.35;margin:6px 0 14px}
+.formula em{font-style:normal;background:var(--yel);color:#15171a;padding:0 6px;border-radius:4px}
+.calc{background:var(--soft);border-radius:14px;padding:18px 20px;display:grid;gap:12px}
+.calc label{font-weight:600;font-size:15px;display:flex;justify-content:space-between;gap:12px}
+.calc select{font:16px "Noto Sans Georgian",system-ui,sans-serif;min-height:44px;border-radius:10px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);padding:0 10px}
+.calc input[type=range]{width:100%;accent-color:#e0a800;min-height:32px}
+.stairs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;height:150px;align-items:end}
+.st{display:flex;flex-direction:column;justify-content:flex-end;height:100%}
+.col{position:relative;background:var(--bg);border:1px solid var(--rule);border-radius:6px 6px 0 0;overflow:hidden}
+.col i{position:absolute;left:0;top:0;bottom:0;background:var(--yel)}
+.col b{position:relative;display:block;text-align:center;font-size:14px;padding-top:4px;color:var(--ink)}
+.col i+b{color:var(--ink)}
+.st span{font-size:13px;color:var(--mut);text-align:center;margin-top:4px}
+.out{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+@media(max-width:520px){.out{grid-template-columns:minmax(0,1fr)}}
+.out div{background:var(--bg);border-radius:10px;padding:10px 12px}
+.out span{display:block;font-size:13px;color:var(--mut)}.out b{font-size:20px}.out small{display:block;font-size:13px;color:var(--mut)}
+.tl{position:relative;margin:56px 0 52px;display:flex;height:34px;border-radius:8px;overflow:hidden}
+.tl i{display:block;height:100%}
+.mk{position:absolute;font-size:13.5px;line-height:1.25;white-space:nowrap}
+.mk.up{bottom:calc(100% + 8px)}.mk.dn{top:calc(100% + 8px)}
+.mk.end{transform:translateX(-100%);text-align:right}
+.mk::before{content:"";position:absolute;left:0;width:2px;height:8px;background:var(--ink)}
+.mk.up::before{top:100%}.mk.dn::before{bottom:100%}
+.mk.end::before{left:auto;right:0}
+.tlw{position:relative}
+.lines{display:grid;gap:0;max-width:640px}
+.lines div{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--rule)}
+.lines .sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:8px;vertical-align:-1px}
+.lines .tot{border:0;font-weight:800;font-size:20px}
+.lines .tot b{background:var(--yel);color:#15171a;padding:0 8px;border-radius:4px}
+.idea{background:var(--asph);color:#f2f3f4;border-radius:14px;padding:20px 22px;margin-top:28px}
+.idea h3{color:#fff}.idea p{color:#dfe2e5;margin:0}
+
+/* admin mock */
+.dash{background:var(--bg);border:1px solid var(--rule);border-radius:14px;padding:16px;display:grid;gap:12px}
+.kpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+@media(max-width:560px){.kpi{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi div{background:var(--soft);border-radius:10px;padding:10px 12px}
+.kpi span{display:block;font-size:13px;color:var(--mut)}.kpi b{font-size:22px}
+.kpi .hl{background:var(--yel);color:#15171a}.kpi .hl span{color:#3d3a2a}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);white-space:nowrap}
+th{font-weight:600;color:var(--mut);font-size:13.5px}
+.late{color:light-dark(#c42d1f,#ff8a7d);font-weight:600}.early{font-weight:600}
+ul.ops{margin:0;padding-left:20px}ul.ops li{margin:4px 0}
+
+/* ai + req */
+.ai{display:grid;gap:0}
+.ai div{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:16px;padding:14px 0;border-bottom:1px solid var(--rule)}
+@media(max-width:600px){.ai div{grid-template-columns:minmax(0,1fr);gap:2px}}
+.ai b{font-size:17px}
+.ai p{margin:0}
+.req{width:100%}
+.req td{white-space:normal;vertical-align:top}
+.req td:first-child{font-weight:600;width:34%}
+.ok{display:inline-block;font-size:13px;border-radius:6px;padding:0 7px;background:var(--soft);color:var(--mut);margin-left:6px}
+ol.next{margin:0;padding-left:22px;display:grid;gap:8px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}.req td:first-child{width:auto}}
+@media(prefers-reduced-motion:reduce){.arm{transition:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+ <div class="wrap hgrid">
+  <div>
+   <p class="meta">იდეის აღწერა · კავკასიის უნივერსიტეტის პარკინგი · 2026 წლის 19 დეკემბერი</p>
+   <h1>ადგილი შენია ჯავშნის წამიდან</h1>
+   <p class="lead">მძღოლი აპში ხედავს პარკინგის რუკას, ირჩევს თავისუფალ ადგილს და ჯავშნის; თუ სურს, ისიც შეუძლია თქვას, როდის მივა. ამ წამიდან ადგილი მხოლოდ მისია და ირთვება მრიცხველი: მისვლამდე იხდის შემცირებულ ჯავშნის ტარიფს, მისვლის შემდეგ კი დგომის ტარიფს. რაც უფრო აგვიანებს, მით უფრო ძვირდება ჯავშანი.</p>
+   <p class="lead">შესასვლელთან კამერა ცნობს მანქანას, ამიტომ დაჯავშნილ ადგილზე სხვა ვერ დადგება. ადმინისტრატორი პანელზე ხედავს ყველაფერს: დატვირთვას, ჯავშნებს, ვინ ადრე მოვიდა და ვინ დაიგვიანა.</p>
+   <ul class="chips">
+    <li><b>2</b> ტარიფი: ჯავშნისა და დგომის</li>
+    <li><b>30–80%</b> ჯავშნის ფასი დატვირთვის მიხედვით</li>
+    <li><b>60 წთ</b> ჯავშნის მაქსიმუმი</li>
+   </ul>
+  </div>
+
+  <div class="sim" id="sim">
+   <p class="hint">სცადე: დააჭირე თავისუფალ ადგილს და დაჯავშნე. დრო აჩქარებულია: 1 წამი = 1 წუთი. ადგილები და ფასები საილუსტრაციოა.</p>
+   <div class="lot" id="lot">
+    <div class="row" id="rowA"></div>
+    <div class="lane"><span class="arm"></span><span class="lt">შესასვლელი · კამერა →</span></div>
+    <div class="row" id="rowB"></div>
+    <div class="cam" id="cam"></div>
+   </div>
+   <p class="key">ყვითელი ადგილი დაჯავშნილია, მანქანით დაკავებულია, ცარიელი თავისუფალია. „VIP“ — შესასვლელთან ახლოს, ხელმძღვანელობისა და სტუმრებისთვის; „პერს.“ — პერსონალის; „შშმ“ — შშმ პირების.</p>
+   <div class="panel" id="panel" aria-live="polite"></div>
+   <div class="btns"><button class="b" id="b-walk" type="button">სხვა მანქანა მოდის ჯავშნის გარეშე</button></div>
+   <ul class="feed" id="feed"></ul>
+  </div>
+ </div>
+</header>
+
+<nav class="scroll" aria-label="სექციები">
+ <a href="#main">მთავარი</a><a href="#path">მძღოლის გზა</a><a href="#admin">ადმინისტრატორი</a><a href="#states">სტატუსები</a><a href="#prices">ფასები</a><a href="#rules">წესები</a><a href="#demo">დემო</a><a href="#ai">AI</a><a href="#req">მოთხოვნები</a><a href="#next">შემდეგი ნაბიჯები</a>
+</nav>
+
+<section class="band" id="main">
+ <div class="wrap">
+  <h2>რვა რამ, რაზეც უკვე შევთანხმდით</h2>
+  <div class="grid">
+   <div class="card"><h3>დასრულების დრო არ არის</h3><p>ჯავშანი ადგილის ქირაა. მრიცხველი ჯავშნის წამიდან ირთვება და გასვლისას ჩერდება, ამიტომ კითხვა „14:00-მდე დავჯავშნე, 14:05-ზე რა ხდება?“ აღარ ჩნდება.</p></div>
+   <div class="card"><h3>ორი ტარიფი</h3><p>მისვლამდე მძღოლი იხდის ჯავშნის ტარიფს, მისვლიდან გასვლამდე კი დგომის ტარიფს.</p></div>
+   <div class="card"><h3>ჯავშნის ფასი დატვირთვაზეა დამოკიდებული</h3><p>ჯავშნის ტარიფი დგომის ფასის ნაწილია: ცარიელ პარკინგზე 30%, სავსეზე 80%.</p></div>
+   <div class="card"><h3>დაგვიანება ძვირდება</h3><p>ყოველ 15 წუთში ჯავშნის ტარიფი იზრდება: ×1, ×1,5, ×2, ×3. 60 წუთის შემდეგ ჯავშანი უქმდება.</p></div>
+   <div class="card"><h3>ფასი დღის საათზეა დამოკიდებული</h3><p>პიკის საათებში დგომა უფრო ძვირია, საღამოს უფრო იაფი.</p></div>
+   <div class="card"><h3>მისვლის დრო არჩევითია</h3><p>ჯავშნისას მძღოლს შეუძლია თქვას, როდის მივა, მაგრამ ეს სავალდებულო არ არის. თუ თქვა, სისტემა ადარებს: ადრე მოვიდა თუ დაიგვიანა.</p></div>
+   <div class="card"><h3>VIP ადგილი მხოლოდ VIP-ისთვის</h3><p>VIP ადგილები შესასვლელთან ახლოსაა. VIP სტატუსი აქვთ მხოლოდ უნივერსიტეტის ხელმძღვანელობასა და სტუმრებს.</p></div>
+   <div class="card"><h3>მანქანას კამერა ცნობს</h3><p>ტელეფონის კამერა სათამაშო მანქანას ცნობს და ასე ვაჩვენებთ მანქანის შესვლას პარკინგზე.</p></div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="path">
+ <div class="wrap">
+  <h2>მძღოლის გზა: რუკიდან ქვითრამდე</h2>
+  <div class="steps">
+   <div class="step"><span class="n">1</span><h3>რუკის ნახვა</h3><p>აპში ჩანს პარკინგის რუკა: თავისუფალი, დაჯავშნილი და დაკავებული ადგილები, ახლანდელი ფასი და დატვირთვა.</p></div>
+   <div class="step"><span class="n">2</span><h3>ადგილის არჩევა</h3><p>მძღოლი აჭერს თავისუფალ ადგილს და ხედავს, რა ეღირება ჯავშანი ახლა. VIP, პერსონალისა და შშმ პირების ადგილებს მხოლოდ უფლებამოსილი ჯავშნის.</p></div>
+   <div class="step"><span class="n">3</span><h3>ჯავშანი</h3><p>თუ სურს, მძღოლი ამბობს, როდის მივა (მაგ., 20 წუთში); ეს არჩევითია. ადგილი ყვითლდება, მხოლოდ მისია და ირთვება ჯავშნის მრიცხველი.</p></div>
+   <div class="step"><span class="n">4</span><h3>მისვლა</h3><p>კამერა ცნობს მანქანას, ჭიშკარი იღება, აპი გზას აჩვენებს ადგილამდე. თუ მძღოლმა მისვლის დრო თქვა, სისტემა ადარებს: ადრე მოვიდა თუ დაიგვიანა.</p></div>
+   <div class="step"><span class="n">5</span><h3>დგომა</h3><p>მრიცხველი დგომის ტარიფზე გადადის. ყოველი წუთი იმ საათის ფასით ითვლება, რომელშიც ის გავიდა.</p></div>
+   <div class="step"><span class="n">6</span><h3>გასვლა და ქვითარი</h3><p>გასასვლელთან კამერა ისევ ცნობს მანქანას, ადგილი თავისუფლდება და მძღოლი ქვითარს იღებს. გადახდა იმიტირებულია.</p></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="admin">
+ <div class="wrap two">
+  <div>
+   <span class="new">ახალი, დავალების მიხედვით</span>
+   <h2>ადმინისტრატორი ერთ პანელზე ხედავს მთელ პარკინგს</h2>
+   <p>დავალება მართვის პანელს ითხოვს, ამიტომ აპს ორი მხარე აქვს: მძღოლისა და ადმინისტრატორის. ადმინისტრატორი ხედავს:</p>
+   <ul class="ops">
+    <li>რუკას ცოცხლად: რომელი ადგილია თავისუფალი, დაჯავშნილი ან დაკავებული;</li>
+    <li>შესვლისა და გასვლის ჟურნალს, დაპირებული და ფაქტობრივი მისვლის სხვაობით;</li>
+    <li>დღის შემოსავალს და ხვალინდელი დატვირთვის პროგნოზს;</li>
+    <li>კამერის მოვლენებს, მათ შორის შემთხვევებს, როცა კამერა ვერ დარწმუნდა.</li>
+   </ul>
+   <p>ადმინისტრატორს შეუძლია: სტუმრისთვის VIP მოსაწვევის შექმნა, ადგილის ხელით გათავისუფლება, ადგილის ტიპის შეცვლა (ჩვეულებრივი, VIP, პერსონალი, შშმ), ტარიფების შეცვლა და ჭიშკრის ხელით გაღება.</p>
+  </div>
+  <div class="dash" aria-label="ადმინისტრატორის პანელის მაკეტი">
+   <div class="kpi">
+    <div class="hl"><span>დატვირთვა</span><b>57%</b></div>
+    <div><span>აქტიური ჯავშანი</span><b>2</b></div>
+    <div><span>დღის შემოსავალი</span><b>146 ₾</b></div>
+    <div><span>ხვალინდელი პიკი</span><b>11:00</b></div>
+   </div>
+   <div class="scroll">
+    <table class="stack">
+     <thead><tr><th>მანქანა</th><th>დაპირდა</th><th>მოვიდა</th><th>სხვაობა</th></tr></thead>
+     <tbody>
+      <tr><td>AB-123-CD</td><td>09:40</td><td>09:36</td><td class="early">ადრე, 4 წთ</td></tr>
+      <tr><td>TB-505-GE</td><td>09:45</td><td>09:57</td><td class="late">დაგვიანება, 12 წთ</td></tr>
+      <tr><td>KK-777-KK</td><td>10:00</td><td>10:01</td><td>დროზე</td></tr>
+      <tr><td>QQ-404-QQ</td><td>—</td><td>10:03</td><td>დრო არ მიუთითებია</td></tr>
+      <tr><td>GG-210-AA</td><td>10:05</td><td>—</td><td class="late">არ მოსულა, 60 წთ</td></tr>
+     </tbody>
+    </table>
+   </div>
+   <p class="note" style="margin:0">მაკეტი, მონაცემები საილუსტრაციოა.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="states">
+ <div class="wrap">
+  <h2>ადგილს სამი სტატუსი აქვს და ხუთი გადასვლა</h2>
+  <figure>
+   <div class="scroll">
+   <svg viewBox="0 0 820 300" role="img" aria-label="ადგილი თავისუფალიდან დაჯავშნილზე გადადის ჯავშნით, დაჯავშნილიდან დაკავებულზე კამერის ამოცნობით, დაკავებულიდან თავისუფალზე გასვლით; დაჯავშნილი თავისუფლდება გაუქმებით ან 60 წუთის შემდეგ; ჯავშნის გარეშე მანქანა პირდაპირ იკავებს თავისუფალ ადგილს" style="min-width:560px">
+    <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <g fill="none" stroke="currentColor" stroke-width="1.8" marker-end="url(#ah)">
+     <path d="M172 135H326"/>
+     <path d="M328 165H174"/>
+     <path d="M492 150H646"/>
+     <path d="M730 187V250Q730 270 710 270H110Q90 270 90 250V189"/>
+     <path d="M90 113V60Q90 40 110 40H710Q730 40 730 60V111" stroke-dasharray="6 5"/>
+    </g>
+    <rect x="10" y="115" width="160" height="70" rx="10" fill="none" stroke="currentColor" stroke-width="2"/>
+    <rect x="330" y="115" width="160" height="70" rx="10" fill="#ffcc00"/>
+    <rect x="650" y="115" width="160" height="70" rx="10" fill="#ff5c4d"/>
+    <g text-anchor="middle" font-family="Noto Sans Georgian, sans-serif">
+     <text x="90" y="146" font-size="15" font-weight="700" fill="currentColor">თავისუფალი</text>
+     <text x="90" y="168" font-size="13" fill="currentColor" opacity=".75">ყველასთვის ჩანს</text>
+     <text x="410" y="146" font-size="15" font-weight="700" fill="#15171a">დაჯავშნილი</text>
+     <text x="410" y="168" font-size="13" fill="#15171a">ჯავშნის ტარიფი</text>
+     <text x="730" y="146" font-size="15" font-weight="700" fill="#15171a">დაკავებული</text>
+     <text x="730" y="168" font-size="13" fill="#15171a">დგომის ტარიფი</text>
+     <g font-size="13" fill="currentColor">
+      <text x="250" y="126">დაჯავშნა</text>
+      <text x="250" y="186">გაუქმება ან 60 წთ</text>
+      <text x="570" y="141">კამერამ იცნო</text>
+      <text x="410" y="262">გასვლა: კამერა ხურავს ანგარიშს</text>
+      <text x="410" y="32">შემოსვლა ჯავშნის გარეშე, თუ ადგილი რჩება</text>
+     </g>
+    </g>
+   </svg>
+   </div>
+   <figcaption>ადგილი ყოველთვის ერთ-ერთ სტატუსშია. დაჯავშნილ ადგილზე მხოლოდ ის მანქანა დგება, რომელიც კამერამ ამ ჯავშნის მფლობელად იცნო.</figcaption>
+  </figure>
+ </div>
+</section>
+
+<section class="band" id="prices">
+ <div class="wrap">
+  <h2>ფასს ორი რამ ადგენს: დღის საათი და ჯავშნის ხანგრძლივობა</h2>
+  <div class="two">
+   <div>
+    <h3>დგომის ფასი დღის საათის მიხედვით იცვლება</h3>
+    <div class="tar" role="img" aria-label="08–10 1,50 ლარი, 10–14 2,00 ლარი, 14–17 1,50 ლარი, 17–22 1,00 ლარი საათში">
+     <div style="flex:2"><div class="tb" style="height:75%">1,50 ₾</div><span>08:00<br>დილის მისვლები</span></div>
+     <div style="flex:4"><div class="tb pk" style="height:100%">2,00 ₾</div><span>10:00<br>ლექციების პიკი</span></div>
+     <div style="flex:3"><div class="tb" style="height:75%">1,50 ₾</div><span>14:00<br>შუადღე</span></div>
+     <div style="flex:5"><div class="tb" style="height:50%">1,00 ₾</div><span>17:00–22:00<br>საღამო</span></div>
+    </div>
+    <p class="note" style="margin-top:12px">ფასი ერთ საათზეა; ფასები მაგალითისთვისაა, საბოლოო ჯერ არ შეგვითანხმებია. 22:00-ის შემდეგ ღამის ფიქსირებული ტარიფი მოქმედებს.</p>
+   </div>
+   <div>
+    <h3>ჯავშნის ტარიფი დგომის ფასის ნაწილია და დროსთან ერთად იზრდება</h3>
+    <p class="formula">ჯავშნის ტარიფი = დგომის ფასი × <em>დატვირთვის %</em> × <em>ხანგრძლივობის კოეფიციენტი</em></p>
+    <div class="calc">
+     <label for="c-h">დგომის ფასი ჯავშნის დროს</label>
+     <select id="c-h"></select>
+     <label for="c-l"><span>დატვირთვა ჯავშნისას</span><b id="c-lv"></b></label>
+     <input type="range" id="c-l" min="0" max="100" step="5">
+     <label for="c-m"><span>რამდენ წუთში მიდის</span><b id="c-mv"></b></label>
+     <input type="range" id="c-m" min="0" max="60" step="1">
+     <div class="stairs" id="stairs"></div>
+     <div class="out" id="out"></div>
+     <p class="note" id="cnote" style="margin:0"></p>
+    </div>
+   </div>
+  </div>
+
+  <h3 style="margin-top:40px">სრული მაგალითი</h3>
+  <p>მძღოლი 13:00-ზე ჯავშნის და ამბობს, რომ 13:15-ზე მივა. დგომა ამ დროს 2,00 ₾/სთ ღირს, დატვირთვა 80%-ია, ამიტომ ჯავშნის საბაზო ტარიფია 2,00 × 70% = 1,40 ₾/სთ. მიდის 13:20-ზე და გადის 15:20-ზე.</p>
+  <div class="tlw">
+   <div class="tl" role="img" aria-label="20 წუთი ჯავშანი, 40 წუთი დგომა 2 ლარად, 80 წუთი დგომა 1,50 ლარად">
+    <i style="width:14.29%;background:var(--yel)"></i><i style="width:28.57%;background:var(--cor)"></i><i style="width:57.14%;background:#ff9d93"></i>
+   </div>
+   <span class="mk up" style="left:0;top:auto">13:00 ჯავშანი</span>
+   <span class="mk dn" style="left:14.29%">13:20 მისვლა (5 წთ დაგვიანება)</span>
+   <span class="mk up" style="left:42.86%">14:00 ფასი იცვლება</span>
+   <span class="mk dn end" style="left:100%">15:20 გასვლა</span>
+  </div>
+  <div class="lines">
+   <div><span><i class="sw" style="background:var(--yel)"></i>ჯავშანი 13:00–13:15 · 15 წთ × 1,40 ₾/სთ × 1</span><b>0,35 ₾</b></div>
+   <div><span><i class="sw" style="background:var(--yel)"></i>ჯავშანი 13:15–13:20 · 5 წთ × 1,40 ₾/სთ × 1,5</span><b>0,18 ₾</b></div>
+   <div><span><i class="sw" style="background:var(--cor)"></i>დგომა 13:20–14:00 · 40 წთ × 2,00 ₾/სთ</span><b>1,33 ₾</b></div>
+   <div><span><i class="sw" style="background:#ff9d93"></i>დგომა 14:00–15:20 · 80 წთ × 1,50 ₾/სთ</span><b>2,00 ₾</b></div>
+   <div class="tot"><span>სულ</span><b>3,86 ₾</b></div>
+  </div>
+  <p class="note" style="margin-top:10px">5 წუთის დაგვიანება ჟურნალში ჩაიწერება და მძღოლის სანდოობის ქულაზე აისახება.</p>
+
+  <div class="idea">
+   <h3>ინოვაციის შემოთავაზება, ჯერ დასამტკიცებელი</h3>
+   <p>ფასს ფიქსირებული ცხრილი კი არ ადგენს: ყოველ ღამე სისტემა ხვალინდელ დატვირთვას საათების მიხედვით წინასწარმეტყველებს და ფასებს ამის მიხედვით ითვლის. აპი მძღოლს ურჩევს: „20 წუთით ადრე თუ მოხვალ, 30%-ით იაფი იქნება“. ასე სისტემა მხოლოდ ფასს კი არ ასახელებს, მანქანების ნაკადს მართავს.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="rules">
+ <div class="wrap">
+  <h2>როცა რამე გეგმისამებრ არ მიდის: 14 წესი</h2>
+  <p class="mut">ეს წესები შემოთავაზებაა და ჯერ დასამტკიცებელია, გარდა პირველისა. „ახალი“ წესები დავალების მოთხოვნიდან მოდის: დაპირებული და ფაქტობრივი მისვლის შედარება.</p>
+  <div class="grid">
+   <div class="card"><span class="new">შეთანხმებული</span><h3>მისვლის დრო არ თქვა</h3><p>ეს დასაშვებია, მისვლის დრო არჩევითია. ასეთ ჯავშანზე ადრე მოსვლა და დაგვიანება არ ითვლება: პანელზე მხოლოდ ის ჩანს, რამდენ ხანს გაგრძელდა ჯავშანი.</p></div>
+   <div class="card"><span class="new">ახალი</span><h3>ადრე მოვიდა</h3><p>ადგილი უკვე მისია, ამიტომ პრობლემა არ არის. ადრე მისვლით ჯავშნის ფულსაც ზოგავს. პანელზე ჩაიწერება „ადრე, N წთ“.</p></div>
+   <div class="card"><span class="new">ახალი</span><h3>დაპირებულ დროზე გვიან მოვიდა</h3><p>დაგვიანება ჩაიწერება და სანდოობის ქულას ამცირებს. ჯავშანი მაინც 60 წუთამდე მოქმედებს.</p><span class="tag">AI: Uncertainty</span></div>
+   <div class="card"><h3>მძღოლმა ჯავშანი გააუქმა</h3><p>იხდის მხოლოდ უკვე გასულ წუთებს. პირველი 2 წუთი უფასოა, თუ შემთხვევით დააჭირა.</p></div>
+   <div class="card"><h3>60 წუთის შემდეგ მაინც მოვიდა</h3><p>ჯავშანი უკვე გაუქმებულია. შედის როგორც ჩვეულებრივი მანქანა, თუ ადგილი არის.</p></div>
+   <div class="card"><h3>მანქანა ჯავშნის გარეშე მოვიდა</h3><p>ჭიშკარი იღება მხოლოდ მაშინ, თუ თავისუფალი ადგილი მეტია, ვიდრე ჯავშნით მოსალოდნელი მანქანები.</p><span class="tag">AI: Uncertainty</span></div>
+   <div class="card"><h3>ფასი საათის მიჯნაზე იცვლება</h3><p>ჯავშნის ტარიფი ჯავშნის მომენტში იყინება. დგომა წუთობრივად ითვლება, ყოველი წუთი თავისი საათის ფასით.</p></div>
+   <div class="card"><h3>პარკინგი დაიხურა, მანქანა კი დგას</h3><p>დახურვის შემდეგ ღამის ფიქსირებული ტარიფი მოქმედებს.</p></div>
+   <div class="card"><h3>ბალანსზე ფული არ ყოფნის</h3><p>დემოში ვირტუალური ბალანსია და გადახდა იმიტირებულია. თუ ფული არ ყოფნის, ჯავშანი არ შედგება.</p></div>
+   <div class="card"><h3>მეორე ადგილის დაჯავშნა უნდა</h3><p>ერთ მძღოლს ერთდროულად მხოლოდ ერთი აქტიური ჯავშანი აქვს.</p></div>
+   <div class="card"><h3>ადგილი განსაკუთრებულია</h3><p>ადგილები ოთხი ტიპისაა: ჩვეულებრივი, VIP, პერსონალისა და შშმ პირების. VIP, პერსონალისა და შშმ ადგილს მხოლოდ შესაბამისი სტატუსის მქონე ჯავშნის.</p><span class="tag">AI: Knowledge</span></div>
+   <div class="card"><span class="new">ახალი</span><h3>სტუმარი აპს არ იყენებს</h3><p>ადმინისტრატორი სტუმრისთვის VIP მოსაწვევს ქმნის: მანქანის ნომერი, დღე და დრო. კამერა სტუმრის მანქანას ცნობს, ჭიშკარი იღება და VIP ადგილი უკვე მისთვისაა დაჯავშნილი.</p><span class="tag">AI: Knowledge</span></div>
+   <div class="card"><h3>მანქანა გადის</h3><p>გასასვლელთანაც კამერაა: ცნობს მანქანას, ხურავს ანგარიშს და ადგილს ათავისუფლებს.</p></div>
+   <div class="card"><h3>კამერა ვერ დარწმუნდა</h3><p>თუ სიზუსტე 80%-ზე ნაკლებია, აპი მძღოლს დადასტურებას სთხოვს.</p><span class="tag">AI: Uncertainty, Neural Networks</span></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="demo">
+ <div class="wrap two">
+  <figure style="margin:0">
+   <svg viewBox="0 0 720 360" role="img" aria-label="მაგიდაზე დაბეჭდილი პარკინგის რუკა, შესასვლელთან სათამაშო მანქანა, მის წინ სადგამზე ტელეფონი კამერით, გვერდით ლეპტოპი აპით">
+    <rect x="20" y="40" width="680" height="300" rx="18" fill="var(--soft)" stroke="var(--rule)"/>
+    <rect x="250" y="90" width="280" height="200" rx="6" fill="#ffffff" stroke="#c8ccd0"/>
+    <g stroke="#3a3f45" stroke-width="2" fill="none">
+     <path d="M260 100V150M300 100V150M340 100V150M380 100V150M420 100V150M460 100V150M500 100V150M260 100H500"/>
+     <path d="M260 230V280M300 230V280M340 230V280M380 230V280M420 230V280M460 230V280M500 230V280M260 280H500"/>
+     <path d="M260 190H520" stroke-dasharray="10 8" stroke-width="1.5"/>
+    </g>
+    <rect x="342" y="102" width="36" height="46" rx="3" fill="#ffcc00"/>
+    <rect x="424" y="238" width="32" height="38" rx="7" fill="#ff5c4d"/>
+    <line x1="252" y1="160" x2="252" y2="222" stroke="#ff5c4d" stroke-width="6" stroke-linecap="round"/>
+    <path d="M86 166L170 168V214L86 172Z" fill="#ffcc00" opacity=".3"/>
+    <rect x="172" y="174" width="56" height="34" rx="10" fill="#ff5c4d"/>
+    <rect x="200" y="179" width="16" height="24" rx="3" fill="#20242a" opacity=".6"/>
+    <rect x="178" y="170" width="12" height="5" rx="2" fill="#20242a"/><rect x="210" y="170" width="12" height="5" rx="2" fill="#20242a"/>
+    <rect x="178" y="207" width="12" height="5" rx="2" fill="#20242a"/><rect x="210" y="207" width="12" height="5" rx="2" fill="#20242a"/>
+    <path d="M60 236L100 236L92 214L68 214Z" fill="#7d848c"/>
+    <rect x="56" y="140" width="32" height="76" rx="6" fill="#2a2e33"/>
+    <circle cx="80" cy="166" r="5" fill="#8fb4ff"/>
+    <rect x="565" y="110" width="125" height="86" rx="6" fill="#24282d"/>
+    <g fill="none" stroke="#e9ebed" stroke-width="1.5"><path d="M578 124V146M596 124V146M614 124V146M632 124V146M650 124V146M668 124V146"/><path d="M578 172V150M596 172V150M614 172V150M632 172V150M650 172V150M668 172V150"/></g>
+    <rect x="597" y="125" width="16" height="20" fill="#ffcc00"/>
+    <path d="M552 196H703L712 210H543Z" fill="#7d848c"/>
+    <g font-family="Noto Sans Georgian, sans-serif" font-size="14" text-anchor="middle" fill="currentColor">
+     <text x="74" y="262">ტელეფონის</text><text x="74" y="280">კამერა</text>
+     <text x="200" y="148">სათამაშო</text><text x="200" y="164">მანქანა</text>
+     <text x="390" y="316">დაბეჭდილი რუკა</text>
+     <text x="627" y="236">აპი ლეპტოპზე</text>
+    </g>
+   </svg>
+   <figcaption>დამატებითი აპარატურა არ გვჭირდება: ტელეფონი, სათამაშო მანქანები და დაბეჭდილი რუკა.</figcaption>
+  </figure>
+  <div>
+   <h2>დაცვაზე ყველაფერს სათამაშო მანქანით ვაჩვენებთ</h2>
+   <div class="steps" style="grid-template-columns:minmax(0,1fr);gap:14px">
+    <div class="step"><h3>აპში ვჯავშნით ადგილს</h3><p>დიდ ეკრანზე ადგილი ყვითლდება და ჯავშნის მრიცხველი ირთვება.</p></div>
+    <div class="step"><h3>მანქანას კამერასთან მივიტანთ</h3><p>ეკრანზე ჩანს: „ამოიცნო: წითელი მანქანა, 94%“. ჭიშკარი იღება, პანელზე ჩაიწერება, ადრე მოვიდა თუ დაიგვიანა.</p></div>
+    <div class="step"><h3>მანქანას რუკაზე ვაყენებთ</h3><p>ადგილი დაკავებული ხდება და ირთვება დგომის ტარიფი.</p></div>
+    <div class="step"><h3>მეორე მანქანას ჯავშნის გარეშე ვაჩვენებთ</h3><p>სისტემა წყვეტს, შეუშვას თუ არა.</p></div>
+    <div class="step"><h3>მანქანას ნაწილობრივ ვფარავთ</h3><p>კამერა ვერ რწმუნდება და აპი დადასტურებას ითხოვს.</p></div>
+    <div class="step"><h3>გასვლა</h3><p>კამერა ისევ ცნობს მანქანას და ეკრანზე ქვითარი ჩნდება.</p></div>
+   </div>
+   <p class="note">პროცენტები საილუსტრაციოა. დავალება ნებას რთავს, კამერის ნაცვლად ფოტო ავტვირთოთ, ამიტომ ეს სათადარიგო გზაა. აპში იმიტირებული ნაწილები (გადახდა, აჩქარებული დრო) აშკარად იქნება მონიშნული.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="ai">
+ <div class="wrap">
+  <h2>სად ჩანს კურსის შვიდივე მიმართულება</h2>
+  <p class="mut">ჯერ მხოლოდ იდეის დონეზე: რისთვის ვიყენებთ. რომელი ალგორითმით, მერე გადავწყვეტთ.</p>
+  <div class="ai">
+   <div><b>ძიება (Search)</b><p>საუკეთესო თავისუფალი ადგილის შერჩევა და გზა ჭიშკრიდან ადგილამდე.</p></div>
+   <div><b>ცოდნა (Knowledge)</b><p>წესები: ვის რომელი ადგილის დაჯავშნა შეუძლია და ვინ შეუშვას ჭიშკარმა.</p></div>
+   <div><b>განუსაზღვრელობა (Uncertainty)</b><p>რამდენი დაჯავშნილი მანქანა მოვა სინამდვილეში, მძღოლის სანდოობა და კამერის დაურწმუნებლობა.</p></div>
+   <div><b>ოპტიმიზაცია (Optimization)</b><p>ფასი ყოველი საათისთვის და ადგილების განაწილება.</p></div>
+   <div><b>მანქანური სწავლება (ML)</b><p>ხვალინდელი დატვირთვის პროგნოზი საათების მიხედვით.</p></div>
+   <div><b>ნეირონული ქსელები</b><p>კამერა ცნობს, რომელი მანქანაა.</p></div>
+   <div><b>ბუნებრივი ენა (NLP)</b><p>ჯავშანი ჩვეულებრივი ტექსტით: „დამიჯავშნე ადგილი 15:00-ზე“.</p></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="req">
+ <div class="wrap">
+  <h2>დავალების ყველა მოთხოვნა იფარება</h2>
+  <div class="scroll">
+   <table class="stack req">
+    <thead><tr><th>მოთხოვნა</th><th>სად არის იდეაში</th></tr></thead>
+    <tbody>
+     <tr><td>ადგილების მართვა: თავისუფალი, დაკავებული, დაჯავშნილი</td><td>სამი სტატუსი რუკაზე, ცოცხლად.</td></tr>
+     <tr><td>წინასწარი ჯავშანი და VIP ადგილები</td><td>ჯავშანი, სურვილისამებრ მისვლის დროით; ოთხი ტიპის ადგილი; VIP ხელმძღვანელობისა და სტუმრებისთვის, სტუმარს მოსაწვევი ეგზავნება.</td></tr>
+     <tr><td>შესვლა-გასვლის აღრიცხვა, დაჯავშნილი და ფაქტობრივი მისვლის შედარება</td><td>კამერა ორივე ჭიშკართან; პანელზე „ადრე“, „დროზე“, „დაგვიანება“.</td></tr>
+     <tr><td>საათობრივი ტარიფები დღის მონაკვეთების მიხედვით</td><td>დგომის ფასი იცვლება საათების მიხედვით, ჯავშნის ფასი მისი ნაწილია.</td></tr>
+     <tr><td>მართვის პანელი (Dashboard)</td><td>ადმინისტრატორის პანელი: დატვირთვა, ჟურნალი, შემოსავალი, პროგნოზი.</td></tr>
+     <tr><td>AI-ის შვიდივე მიმართულება</td><td>ყველა ჩანს ერთ ისტორიაში: ჯავშნიდან გასვლამდე.</td></tr>
+     <tr><td>დამატებითი აპარატურა არ არის საჭირო</td><td>ტელეფონის კამერა ან ფოტოს ატვირთვა.</td></tr>
+     <tr><td>რეალური გადახდა არ არის საჭირო</td><td>ვირტუალური ბალანსი, აშკარად მონიშნული იმიტაცია.</td></tr>
+     <tr><td>ორი ენა, ღია და მუქი თემა, ადაპტირებადი დიზაინი</td><td>ტექნიკურ ეტაპზე ჩაიდება, იდეას არ ცვლის.</td></tr>
+    </tbody>
+   </table>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="next">
+ <div class="wrap">
+  <h2>რა უნდა გადავწყვიტოთ შემდეგ</h2>
+  <ol class="next">
+   <li>დანარჩენი 12 წესის დამტკიცება ან შეცვლა.</li>
+   <li>VIP ადგილის ფასი: უფასო, თუ ჩვეულებრივი ტარიფით.</li>
+   <li>საბოლოო ფასები საათების მიხედვით და ღამის ტარიფი.</li>
+   <li>ფასი: ფიქსირებული ცხრილი, თუ ღამით გამოთვლილი პროგნოზის მიხედვით.</li>
+   <li>რუკა: რამდენი ადგილი და როგორი განლაგება (რეალური პარკინგის მიხედვით, Google Maps-ზე).</li>
+  </ol>
+ </div>
+</section>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const T=[{f:8,t:10,p:1.5},{f:10,t:14,p:2},{f:14,t:17,p:1.5},{f:17,t:22,p:1}];
+const pad=n=>String(n).padStart(2,'0');
+const dec=v=>String(v).replace('.',',');
+const fm=v=>(Math.round(v*100+1e-6)/100).toFixed(2).replace('.',',')+' ₾';
+const clock=m=>pad(Math.floor(m/60)%24)+':'+pad(m%60);
+const dur=m=>m<60?m+' წთ':Math.floor(m/60)+' სთ '+(m%60)+' წთ';
+const price=m=>{const h=Math.floor(m/60)%24;const r=T.find(x=>h>=x.f&&h<x.t);return r?r.p:1};
+const pct=l=>.3+.5*l;
+const mult=m=>m<15?1:m<30?1.5:m<45?2:3;
+const holdCost=(b,m)=>{let c=0;for(let i=0;i<m;i++)c+=b/60*mult(i);return c};
+const TL={v:'VIP',s:'პერს.',d:'შშმ'};
+const SL={f:'თავისუფალი',r:'დაჯავშნილი',o:'დაკავებული'};
+const init=()=>({t:590,sel:null,ph:'idle',mine:null,eta:0,hm:0,hc:0,base:0,pm:0,pc:0,diff:null,note:'',feed:[],
+ spots:[['A1','v','f'],['A2','g','o'],['A3','g','o'],['A4','g','f'],['A5','g','o'],['A6','g','r'],['A7','s','f'],
+        ['B1','g','f'],['B2','g','o'],['B3','g','f'],['B4','g','o'],['B5','g','o'],['B6','g','r'],['B7','d','f']].map(([id,type,st])=>({id,type,st,me:false}))});
+let S;
+const sp=id=>S.spots.find(s=>s.id===id);
+const load=()=>S.spots.filter(s=>s.st!=='f').length/S.spots.length;
+const pr=(s,t)=>price(t);
+const log=t=>{S.feed.unshift(clock(S.t)+' · '+t);S.feed=S.feed.slice(0,4)};
+
+function bay(s){
+ return `<button type="button" class="bay ${s.st}${s.me?' me':''}${S.sel===s.id?' sel':''}" data-id="${s.id}" aria-label="${s.id}, ${SL[s.st]}${s.type!=='g'?', '+TL[s.type]:''}${s.me?', შენი':''}"><b>${s.id}</b>${s.type!=='g'?`<small>${TL[s.type]}</small>`:''}${s.me?'<small>შენი</small>':''}${s.st==='o'?'<i class="car"></i>':''}</button>`;
+}
+function diffText(d){return d==null?'მისვლის დრო არ მიგითითებია, ამიტომ ადრე ან გვიან არ ითვლება':d<-2?`ადრე მოხვედი, ${-d} წთ-ით`:d>2?`დაიგვიანე ${d} წთ`:'დროზე მოხვედი'}
+
+function panel(){
+ const L=load(),pn=price(S.t),hb=pn*pct(L);
+ let h='';
+ if(S.ph==='hold'){
+  const step=Math.min(3,Math.floor(S.hm/15));
+  h=`<h3>ადგილი ${S.mine} შენთვისაა დაჯავშნილი</h3>
+  <p class="big">${S.hm} წთ · ${fm(S.hc)}</p>
+  <div class="seg">${[1,1.5,2,3].map((m,i)=>`<div class="${i===step?'on':''}"><p><i style="width:${Math.max(0,Math.min(1,(S.hm-i*15)/15))*100}%"></i></p><span>×${dec(m)}</span></div>`).join('')}</div>
+  <p class="sm">ჯავშნის ტარიფი: ${fm(S.base)}/სთ × ${dec(mult(S.hm))}. ${S.eta==null?'მისვლის დრო არ მიგითითებია.':`თქვი, რომ მიხვალ ${clock(S.t-S.hm+S.eta)}-ზე.`} 60 წუთში ჯავშანი გაუქმდება.</p>
+  <div class="btns"><button type="button" class="b pri" id="b-arr">მანქანა მოვიდა</button><button type="button" class="b" id="b-ff">+15 წთ</button><button type="button" class="b" id="b-can">გაუქმება</button></div>`;
+ }else if(S.ph==='park'){
+  h=`<h3>მანქანა ${S.mine}-ზე დგას</h3>
+  <p class="big">${dur(S.pm)} · ${fm(S.pc)}</p>
+  <p class="sm">${diffText(S.diff)}. დგომა ახლა: ${fm(pr(sp(S.mine),S.t))}/სთ, ყოველი წუთი თავისი საათის ფასით ითვლება.</p>
+  <div class="btns"><button type="button" class="b pri" id="b-out">გასვლა</button><button type="button" class="b" id="b-ff">+15 წთ</button></div>`;
+ }else if(S.ph==='rc'){
+  h=`<h3>ქვითარი</h3>
+  <div class="rc"><span>ჯავშანი · ${S.hm} წთ</span><b>${fm(S.hc)}</b></div>
+  ${S.pm?`<div class="rc"><span>დგომა · ${dur(S.pm)}</span><b>${fm(S.pc)}</b></div>`:''}
+  <div class="rc tot"><span>სულ</span><b>${fm(S.hc+S.pc)}</b></div>
+  <p class="sm">${S.note} გადახდა იმიტირებულია.</p>
+  <div class="btns"><button type="button" class="b pri" id="b-rst">თავიდან</button></div>`;
+ }else if(S.sel){
+  const s=sp(S.sel);
+  if(s.st==='o')h=`<h3>ადგილი ${s.id} დაკავებულია</h3><p class="sm">აირჩიე სხვა, თავისუფალი ადგილი.</p>`;
+  else if(s.st==='r')h=`<h3>ადგილი ${s.id} სხვას აქვს დაჯავშნილი</h3><p class="sm">კამერა მას მხოლოდ ჯავშნის მფლობელს დაუთმობს.</p>`;
+  else if(s.type==='v')h=`<h3>ადგილი ${s.id} VIP-ისთვისაა</h3><p class="sm">ამ ადგილს მხოლოდ ხელმძღვანელობა და სტუმრები იყენებენ.</p>`;
+  else if(s.type==='s')h=`<h3>ადგილი ${s.id} პერსონალისთვისაა</h3><p class="sm">შენ სტუდენტი ხარ, ამიტომ ამ ადგილის დაჯავშნა არ შეგიძლია.</p>`;
+  else if(s.type==='d')h=`<h3>ადგილი ${s.id} შშმ პირებისთვისაა</h3><p class="sm">დასაჯავშნად შესაბამისი სტატუსია საჭირო.</p>`;
+  else{
+   const p=pr(s,S.t),b=p*pct(L);
+   h=`<h3>ადგილი ${s.id} თავისუფალია</h3>
+   <p class="sm">ჯავშნის ტარიფი ახლა: ${fm(b)}/სთ, ანუ დგომის ფასის (${fm(p)}/სთ) ${Math.round(pct(L)*100)}%, რადგან პარკინგი ${Math.round(L*100)}%-ით არის დატვირთული. როდის მიხვალ? ეს არჩევითია.</p>
+   <div class="btns">${[10,20,30,45].map(m=>`<button type="button" class="b pri" data-eta="${m}">${m} წთ-ში</button>`).join('')}<button type="button" class="b" data-eta="-1">დროის გარეშე</button></div>`;
+  }
+ }else h=`<h3>აირჩიე ადგილი</h3><p class="sm">დააჭირე თავისუფალ ადგილს რუკაზე.</p>`;
+ h+=`<div class="stats"><div><span>საათი</span><b>${clock(S.t)}</b></div><div><span>დატვირთვა</span><b>${Math.round(L*100)}%</b></div><div><span>დგომა ახლა</span><b>${fm(pn)}/სთ</b></div><div><span>ჯავშანი ახლა</span><b>${fm(hb)}/სთ</b></div></div>`;
+ $('panel').innerHTML=h;
+}
+function render(){
+ $('rowA').innerHTML=S.spots.slice(0,7).map(bay).join('');
+ $('rowB').innerHTML=S.spots.slice(7).map(bay).join('');
+ panel();
+ $('feed').innerHTML=S.feed.map(t=>`<li>${t}</li>`).join('');
+}
+let tmr;
+function flash(text){
+ const c=$('cam'),l=$('lot');c.textContent=text;c.classList.add('on');l.classList.add('open');
+ clearTimeout(tmr);tmr=setTimeout(()=>{c.classList.remove('on');l.classList.remove('open')},2400);
+}
+function free(){const s=sp(S.mine);s.st='f';s.me=false}
+function step(){
+ if(S.ph==='hold'){
+  S.hc+=S.base/60*mult(S.hm);S.hm++;S.t++;
+  if(S.hm>=60){free();S.note='ჯავშანი გაუქმდა: 60 წუთში არ მოხვედი, ამიტომ ჯავშნის დრო გადაიხადე.';log(`${S.mine}: ჯავშანი გაუქმდა, მანქანა არ მოვიდა`);S.ph='rc'}
+ }else if(S.ph==='park'){S.pc+=pr(sp(S.mine),S.t)/60;S.pm++;S.t++}
+}
+function act(e){
+ const btn=e.target.closest('button');if(!btn)return;
+ const id=btn.id;
+ if(btn.dataset.id){
+  if(S.ph==='hold'||S.ph==='park'){log('ერთ მძღოლს ერთდროულად ერთი აქტიური ჯავშანი აქვს');render();return}
+  if(S.ph==='rc')return;
+  S.sel=btn.dataset.id;render();return;
+ }
+ if(btn.dataset.eta){
+  const s=sp(S.sel);S.base=pr(s,S.t)*pct(load());s.st='r';s.me=true;
+  Object.assign(S,{mine:s.id,eta:+btn.dataset.eta<0?null:+btn.dataset.eta,ph:'hold',sel:null,hm:0,hc:0,pm:0,pc:0,diff:null});
+  log(S.eta==null?`${s.id} დაჯავშნე, მისვლის დროის გარეშე`:`${s.id} დაჯავშნე, მიხვალ ${clock(S.t+S.eta)}-ზე`);render();return;
+ }
+ if(id==='b-ff'){for(let i=0;i<15&&(S.ph==='hold'||S.ph==='park');i++)step();render();return}
+ if(id==='b-arr'){
+  const s=sp(S.mine);s.st='o';S.ph='park';S.diff=S.eta==null?null:S.hm-S.eta;
+  flash('კამერამ იცნო შენი მანქანა · 94%');
+  log(`${s.id}: მანქანა შემოვიდა, ${diffText(S.diff)}`);render();return;
+ }
+ if(id==='b-can'){
+  if(S.hm<=2){S.hc=0;S.note='გაუქმება პირველ 2 წუთში უფასოა.'}else S.note='ჯავშანი გააუქმე: იხდი მხოლოდ გასულ წუთებს.';
+  log(`${S.mine}: ჯავშანი გაუქმდა`);free();S.ph='rc';render();return;
+ }
+ if(id==='b-out'){
+  log(`${S.mine}: მანქანა გავიდა`);free();S.note='გასასვლელთან კამერამ იცნო მანქანა და ანგარიში დაიხურა.';S.ph='rc';
+  flash('გასასვლელი: კამერამ იცნო შენი მანქანა · 96%');render();return;
+ }
+ if(id==='b-rst'){const c=S.calc;S=init();S.calc=c;render();return}
+ if(id==='b-walk'){
+  const fr=S.spots.filter(s=>s.st==='f'&&s.type==='g'&&s.id!==S.sel);
+  const exp=S.spots.filter(s=>s.st==='r').length*.8;
+  if(fr.length-exp>=1){fr[0].st='o';flash('უცნობი მანქანა: ჭიშკარი იღება');log(`ჯავშნის გარეშე მოსული მანქანა შევიდა ${fr[0].id}-ზე: თავისუფალია ${fr.length}, ჯავშნით მოსალოდნელია ≈${dec(exp.toFixed(1))}`)}
+  else log(`ჭიშკარი არ გაიღო: ${fr.length} თავისუფალი ადგილი ჯავშნით მოსალოდნელ ≈${dec(exp.toFixed(1))} მანქანას სჭირდება`);
+  render();
+ }
+}
+$('sim').addEventListener('click',act);
+
+/* calculator */
+const ch=$('c-h'),cl=$('c-l'),cm=$('c-m');
+ch.innerHTML=T.map((x,i)=>`<option value="${i}">${pad(x.f)}:00–${pad(x.t)}:00 · ${fm(x.p)}/სთ</option>`).join('');
+function calc(){
+ S.calc={h:+ch.value,l:+cl.value,m:+cm.value};
+ const p=T[S.calc.h].p,q=pct(S.calc.l/100),b=p*q,m=S.calc.m,hc=holdCost(b,m),pc=p*m/60;
+ $('c-lv').textContent=S.calc.l+'%';$('c-mv').textContent=m+' წთ';
+ $('stairs').innerHTML=[1,1.5,2,3].map((k,i)=>`<div class="st"><div class="col" style="height:${k/3*100}%"><i style="width:${Math.max(0,Math.min(1,(m-i*15)/15))*100}%"></i><b>×${dec(k)}</b></div><span>${i*15}–${i*15+15} წთ</span></div>`).join('');
+ $('out').innerHTML=`<div><span>ჯავშნის საბაზო ტარიფი</span><b>${fm(b)}/სთ</b><small>${fm(p)} × ${Math.round(q*100)}%</small></div><div><span>${m} წუთის ჯავშანი</span><b>${fm(hc)}</b></div><div><span>იგივე დრო დგომით</span><b>${fm(pc)}</b></div>`;
+ $('cnote').textContent=m>=60?'60-ე წუთზე ჯავშანი უქმდება.':hc>pc&&m>0?'ასეთი გრძელი ჯავშანი დგომაზე ძვირი ჯდება, ამიტომ ადგილის „დაჭერა“ არ ღირს.':'რაც უფრო ადრე მიხვალ, მით ნაკლებს გადაიხდი ჯავშანში.';
+}
+for(const el of [ch,cl,cm])el.addEventListener('input',calc);
+
+function start(d){
+ S=d&&d.spots?d:init();
+ if(!S.calc)S.calc={h:1,l:80,m:20};
+ ch.value=S.calc.h;cl.value=S.calc.l;cm.value=S.calc.m;
+ calc();render();
+ setInterval(()=>{if(S.ph==='hold'||S.ph==='park'){step();render()}},1000);
+}
+const H=window.claude?.hot;
+H?.snapshot?.(()=>S);
+H?.ready?H.ready(start):start(H?.data??{});
+}
+</script>
+</body>
+</html>

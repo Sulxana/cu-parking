@@ -1,0 +1,87 @@
+"""SQLite storage and demo data."""
+import json
+import os
+import random
+import sqlite3
+
+from spots import build_spots
+
+DB_PATH = os.path.join(os.path.dirname(__file__), "..", "parking.db")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS spots (
+    id TEXT PRIMARY KEY, zone TEXT, kind TEXT, type TEXT, pts TEXT);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY, name TEXT, role TEXT, plate TEXT UNIQUE, disabled INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS bookings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER, plate TEXT, spot_id TEXT,
+    created_by TEXT,          -- app | guard | admin
+    status TEXT,              -- hold | parked | done | cancelled | expired
+    created_at REAL, eta_at REAL, base_rate REAL,
+    arrived_at REAL, left_at REAL,
+    hold_cost REAL DEFAULT 0, park_cost REAL DEFAULT 0,
+    guest_name TEXT);
+CREATE TABLE IF NOT EXISTS tariffs (
+    id INTEGER PRIMARY KEY, start_h INTEGER, end_h INTEGER, price REAL, label TEXT);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, data TEXT);
+"""
+
+DEMO_USERS = [  # fictional demo drivers; plates match the toy cars
+    (1, "გიორგი", "student", "AA-001-AA", 0),
+    (2, "ნინო", "student", "BB-002-BB", 0),
+    (3, "დავითი", "staff", "CC-003-CC", 0),
+    (4, "ანა", "student", "DD-004-DD", 1),
+    (5, "რექტორატი", "vip", "VV-100-VV", 0),
+]
+TARIFFS = [(1, 8, 10, 1.5, "morning"), (2, 10, 14, 2.0, "peak"),
+           (3, 14, 17, 1.5, "afternoon"), (4, 17, 22, 1.0, "evening")]
+
+
+def connect():
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def log(conn, ts, kind, **data):
+    conn.execute("INSERT INTO events (ts, kind, data) VALUES (?,?,?)",
+                 (ts, kind, json.dumps(data, ensure_ascii=False)))
+
+
+def reset(conn, now):
+    """Drop everything and load the demo state: about half the lot is busy."""
+    conn.executescript("DROP TABLE IF EXISTS spots; DROP TABLE IF EXISTS users;"
+                       "DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS tariffs;"
+                       "DROP TABLE IF EXISTS events;")
+    conn.executescript(SCHEMA)
+    for s in build_spots():
+        conn.execute("INSERT INTO spots VALUES (?,?,?,?,?)",
+                     (s["id"], s["zone"], s["kind"], s["type"], json.dumps(s["pts"])))
+    conn.executemany("INSERT INTO users VALUES (?,?,?,?,?)", DEMO_USERS)
+    conn.executemany("INSERT INTO tariffs VALUES (?,?,?,?,?)", TARIFFS)
+
+    rnd = random.Random(7)
+    regular = [r["id"] for r in conn.execute("SELECT id FROM spots WHERE type='regular'")]
+    busy = rnd.sample(regular, 18)
+    for i, spot in enumerate(busy):
+        plate = f"{rnd.choice('ABGKLMNTX')}{rnd.choice('ABGKLMNTX')}-{rnd.randint(100, 999)}-{rnd.choice('ABGKLMNTX')}{rnd.choice('ABGKLMNTX')}"
+        arrived = now - rnd.randint(10, 150) * 60
+        conn.execute("INSERT INTO bookings (plate, spot_id, created_by, status, created_at,"
+                     " base_rate, arrived_at) VALUES (?,?,?,?,?,?,?)",
+                     (plate, spot, "app", "parked", arrived - 600, 0.9, arrived))
+    for spot in rnd.sample([s for s in regular if s not in busy], 2):
+        plate = f"GE-{rnd.randint(100, 999)}-XX"
+        conn.execute("INSERT INTO bookings (plate, spot_id, created_by, status, created_at,"
+                     " eta_at, base_rate) VALUES (?,?,?,?,?,?,?)",
+                     (plate, spot, "app", "hold", now - 300, now + 900, 0.95))
+    log(conn, now, "reset")
+    conn.commit()
+
+
+def init(conn, now):
+    exists = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='spots'").fetchone()
+    if not exists:
+        reset(conn, now)

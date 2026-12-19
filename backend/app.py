@@ -1,0 +1,169 @@
+"""CU Parking: Flask server. Run: python backend/app.py, then open http://localhost:5000"""
+import json
+import os
+import threading
+from datetime import datetime
+
+from flask import Flask, jsonify, request, send_from_directory
+
+import db
+import parking
+import pricing
+from clock import SimClock
+
+STATIC = os.path.join(os.path.dirname(__file__), "..", "static")
+app = Flask(__name__, static_folder=STATIC, static_url_path="")
+clock = SimClock()
+conn = db.connect()
+lock = threading.Lock()
+db.init(conn, clock.now())
+
+
+def body():
+    return request.get_json(silent=True) or {}
+
+
+def day_start(ts):
+    return datetime.fromtimestamp(ts).replace(hour=0, minute=0, second=0).timestamp()
+
+
+def state(user_id):
+    now = clock.now()
+    parking.expire_holds(conn, now)
+    tariffs = parking.tariffs(conn)
+    load = parking.load(conn)
+    price = pricing.park_price(tariffs, now)
+    active = {r["spot_id"]: dict(r) for r in conn.execute(
+        "SELECT * FROM bookings WHERE status IN ('hold','parked')")}
+    spots = []
+    for r in conn.execute("SELECT * FROM spots"):
+        b = active.get(r["id"])
+        spots.append({"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
+                      "pts": json.loads(r["pts"]),
+                      "status": b["status"] if b else "free",
+                      "mine": bool(b and user_id and b["user_id"] == user_id),
+                      "plate": b["plate"] if b else None})
+    my = None
+    if user_id:
+        r = conn.execute("SELECT * FROM bookings WHERE user_id=? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+        if r:
+            my = dict(r)
+            if r["status"] == "hold":
+                mins = (now - r["created_at"]) / 60
+                my["live_minutes"] = int(mins)
+                my["live_cost"] = pricing.hold_cost(r["base_rate"], mins)
+                my["mult"] = pricing.hold_mult(int(mins))
+            elif r["status"] == "parked":
+                my["live_minutes"] = int((now - r["arrived_at"]) / 60)
+                my["live_cost"] = pricing.park_cost(tariffs, r["arrived_at"], now)
+                my["price_now"] = price
+    d0 = day_start(now)
+    revenue = conn.execute("SELECT COALESCE(SUM(hold_cost+park_cost),0) FROM bookings "
+                           "WHERE status IN ('done','cancelled','expired') AND left_at>=?", (d0,)).fetchone()[0]
+    arrivals = [dict(r) for r in conn.execute(
+        "SELECT plate, spot_id, eta_at, arrived_at, created_by, guest_name FROM bookings "
+        "WHERE arrived_at IS NOT NULL AND arrived_at>=? ORDER BY arrived_at DESC LIMIT 15", (d0,))]
+    events = [{"ts": r["ts"], "kind": r["kind"], **json.loads(r["data"])}
+              for r in conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 25")]
+    counts = {"free": sum(s["status"] == "free" for s in spots),
+              "hold": sum(s["status"] == "hold" for s in spots),
+              "parked": sum(s["status"] == "parked" for s in spots)}
+    return {"now": now, "speed": clock.speed, "load": load, "park_price": price,
+            "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
+            "spots": spots, "tariffs": tariffs, "my": my, "counts": counts,
+            "revenue": revenue, "arrivals": arrivals, "events": events,
+            "users": [dict(r) for r in conn.execute("SELECT * FROM users")],
+            "parked_list": [dict(r) for r in conn.execute(
+                "SELECT plate, spot_id, arrived_at, created_by, guest_name FROM bookings "
+                "WHERE status='parked' ORDER BY arrived_at DESC")]}
+
+
+def run(fn, *args):
+    with lock:
+        try:
+            return jsonify({"ok": True, "result": fn(conn, clock.now(), *args)})
+        except parking.ParkingError as e:
+            return jsonify({"ok": False, "error": e.code, **e.data}), 400
+
+
+@app.get("/")
+def index():
+    return send_from_directory(STATIC, "index.html")
+
+
+@app.get("/api/state")
+def api_state():
+    with lock:
+        return jsonify(state(request.args.get("user_id", type=int)))
+
+
+@app.post("/api/book")
+def api_book():
+    b = body()
+    return run(parking.book, int(b["user_id"]), b["spot_id"], b.get("eta"))
+
+
+@app.post("/api/cancel")
+def api_cancel():
+    return run(parking.cancel, int(body()["user_id"]))
+
+
+@app.post("/api/gate/enter")
+def api_enter():
+    return run(parking.gate_enter, body()["plate"])
+
+
+@app.post("/api/gate/exit")
+def api_exit():
+    return run(parking.gate_exit, body()["plate"])
+
+
+@app.post("/api/guard/register")
+def api_register():
+    b = body()
+    return run(parking.guard_register, b["plate"], b.get("name") or "", b.get("spot_id"))
+
+
+@app.post("/api/admin/clock")
+def api_clock():
+    b = body()
+    with lock:
+        if "speed" in b:
+            clock.set_speed(b["speed"])
+        if "jump" in b:
+            clock.jump(float(b["jump"]))
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/spot")
+def api_spot_type():
+    b = body()
+    if b.get("type") not in ("regular", "vip", "staff", "disabled"):
+        return jsonify({"ok": False, "error": "bad_type"}), 400
+    with lock:
+        conn.execute("UPDATE spots SET type=? WHERE id=?", (b["type"], b["spot_id"]))
+        db.log(conn, clock.now(), "spot_type", spot=b["spot_id"], type=b["type"])
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/tariffs")
+def api_tariffs():
+    with lock:
+        for t in body().get("tariffs", []):
+            conn.execute("UPDATE tariffs SET price=? WHERE id=?", (float(t["price"]), int(t["id"])))
+        db.log(conn, clock.now(), "tariffs")
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/reset")
+def api_reset():
+    with lock:
+        clock.reset()
+        db.reset(conn, clock.now())
+    return jsonify({"ok": True})
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=False)
