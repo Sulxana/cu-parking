@@ -51,14 +51,16 @@ def build_model(n_classes):
         layers.Input((SIZE, SIZE, 3)),
         layers.RandomFlip("horizontal"),
         layers.RandomRotation(0.08),
-        layers.RandomZoom(0.15),
-        layers.RandomBrightness(0.2, value_range=(0, 1)),
-        layers.Conv2D(32, 3, activation="relu"), layers.MaxPooling2D(),
-        layers.Conv2D(64, 3, activation="relu"), layers.MaxPooling2D(),
-        layers.Conv2D(96, 3, activation="relu"), layers.MaxPooling2D(),
-        layers.Flatten(),
-        layers.Dense(128, activation="relu"),
-        layers.Dropout(0.4),
+        layers.RandomZoom(0.2),
+        layers.RandomTranslation(0.1, 0.1),
+        layers.RandomBrightness(0.25, value_range=(0, 1)),
+        layers.RandomContrast(0.2),
+    ] + [l for f in (32, 64, 96, 128) for l in (            # 4 conv blocks
+        layers.Conv2D(f, 3, padding="same", activation="relu"), layers.MaxPooling2D())] + [
+        layers.GlobalAveragePooling2D(),                     # far fewer weights than Flatten
+        layers.Dropout(0.3),
+        layers.Dense(64, activation="relu"),
+        layers.Dropout(0.3),
         layers.Dense(n_classes, activation="softmax"),
     ])
     model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])

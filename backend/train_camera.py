@@ -36,10 +36,10 @@ def main(folder):
     model = vision.build_model(len(labels))
     import tensorflow as tf
     callbacks = [  # keep the best epoch, not the last one (small data makes training jumpy)
-        tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=10, restore_best_weights=True),
-        tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=4, min_lr=1e-5),
+        tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=40, restore_best_weights=True),
+        tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=12, min_lr=1e-5),
     ]
-    model.fit(X[tr], y[tr], validation_data=(X[te], y[te]), epochs=50, batch_size=16,
+    model.fit(X[tr], y[tr], validation_data=(X[te], y[te]), epochs=250, batch_size=16,
               class_weight=weights, callbacks=callbacks, verbose=2)
     loss, acc = model.evaluate(X[te], y[te], verbose=0)
     pred = model.predict(X[te], verbose=0).argmax(1)

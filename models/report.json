@@ -1,1 +1,1 @@
-{"accuracy": 1.0, "images": 68, "classes": ["car1", "none"], "per_class": {"car1": 1.0, "none": 1.0}}
+{"accuracy": 0.913, "images": 114, "classes": ["car1", "car2", "none"], "per_class": {"car1": 0.909, "car2": 1.0, "none": 0.75}}
