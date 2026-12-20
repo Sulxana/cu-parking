@@ -17,11 +17,15 @@
 ## გაშვება
 
 ```
-pip install -r requirements.txt
-python backend/app.py
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python backend\make_cert.py      # ერთხელ: HTTPS სერტიფიკატი ტელეფონის კამერისთვის
+.venv\Scripts\python backend\train_camera.py   # კამერის გაწვრთნა photos/ ფოლდერიდან
+.venv\Scripts\python backend\app.py
 ```
 
-შემდეგ გახსენით http://localhost:5000
+- კომპიუტერზე: http://localhost:5000
+- ტელეფონზე (იმავე Wi-Fi-ში): `https://<კომპიუტერის IP>:5443`. პირველად გამოჩნდება გაფრთხილება: „Advanced → Proceed“. თუ ტელეფონი ვერ უკავშირდება, Windows Firewall-ში Python-ს ნებართვა უნდა მიეცეს.
 
 ## სტრუქტურა
 
@@ -32,6 +36,13 @@ python backend/app.py
 | `backend/pricing.py` | დგომისა და ჯავშნის ფასები |
 | `backend/spots.py` | ეზოს 40 ადგილი, ზონები და გეომეტრია |
 | `backend/search.py` | **AI · Search:** საუკეთესო ადგილი A*-ით (სავალი და საფეხმავლო მანძილი, მანევრის სირთულე) |
+| `backend/knowledge.py` | **AI · Knowledge:** წესების ბაზა და ლოგიკური დასკვნა |
+| `backend/uncertainty.py` | **AI · Uncertainty:** სანდოობა და არმოსვლის ალბათობა (ბაიესი) |
+| `backend/ml.py` | **AI · ML:** დატვირთვის პროგნოზი (k-NN) |
+| `backend/optimize.py` | **AI · Optimization:** საათობრივი ფასი (hill climbing) |
+| `backend/nlp.py` | **AI · NLP:** ჯავშანი ტექსტით (Naive Bayes) |
+| `backend/vision.py`, `train_camera.py` | **AI · Neural Networks:** სათამაშო მანქანის ამოცნობა (CNN) |
+| `backend/data_gen.py` | სიმულირებული ისტორია (ML და Uncertainty-სთვის) |
 | `backend/clock.py` | დემოს აჩქარებული საათი |
 | `backend/db.py` | SQLite ბაზა და სადემონსტრაციო მონაცემები |
 | `static/` | ინტერფეისი: მძღოლი, დაცვა, ადმინისტრატორი; ქართული/ინგლისური; ღია/მუქი თემა |
@@ -40,10 +51,18 @@ python backend/app.py
 
 - **გადახდა** იმიტაციაა, რეალური ტრანზაქცია არ ხდება.
 - **დრო** შეიძლება აჩქარდეს (×10, ×60), რომ დემო 10 წუთში ჩაეტიოს.
-- **ნომრის ამოცნობა** ჯერ ხელით შეყვანილი ნომრითაა. კამერა შემდეგ ეტაპზე დაემატება.
+- **ნომრის ამოცნობა**: კამერა ცნობს სათამაშო მანქანას (ნეირონული ქსელი); ნომერი მანქანას ემთხვევა (`vision.py` → `PLATES`).
+- **ისტორია** ML-სა და Uncertainty-სთვის სიმულირებულია.
 - **მძღოლები** სადემონსტრაციო მომხმარებლები არიან, ავტორიზაციის გარეშე.
 
 ## AI მიმართულებები
 
-- [x] **Search** — `backend/search.py`: ეზო გრაფია; A* პოულობს მარშრუტს ჭიშკრიდან ადგილამდე და ადგილიდან შესასვლელამდე. ადგილის ღირებულება = ფეხით მანძილი + 0,3 × სავალი მანძილი + მანევრის სირთულე. მძღოლის საკუთარი ტიპის ადგილი (შშმ, VIP) პირველია. მარშრუტი რუკაზე ჩანს.
-- [ ] Knowledge, Uncertainty, Optimization, ML, Neural Networks, NLP
+- [x] **Search** — A* ეზოს გრაფზე: საუკეთესო ადგილი და მარშრუტი.
+- [x] **Knowledge** — წესები (Horn clauses) + forward chaining; ყოველ გადაწყვეტილებას „რატომ“ ახლავს.
+- [x] **Uncertainty** — Beta-Bernoulli სანდოობა, ბაიესის წესით არმოსვლის ალბათობა; კამერა <80% → დაცვა ადასტურებს.
+- [x] **Machine Learning** — k-NN რეგრესია: ხვალინდელი დატვირთვა საათების მიხედვით (ცდომილება ±1,9 ადგილი).
+- [x] **Optimization** — hill climbing შემთხვევითი გადატვირთვებით: ფასი 1–3 ₾, მიზანი ~85% დატვირთვა.
+- [x] **NLP** — Naive Bayes სიმბოლოების n-გრამებზე: ქართული/ინგლისური ტექსტით ჯავშანი.
+- [x] **Neural Networks** — CNN (TensorFlow): სათამაშო მანქანის ამოცნობა კამერით.
+
+სიმულირებული მონაცემები (ისტორია, დატვირთვა) აშკარად არის მონიშნული `backend/data_gen.py`-ში.
