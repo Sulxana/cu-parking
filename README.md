@@ -24,6 +24,8 @@ python -m venv .venv
 .venv\Scripts\python backend\app.py
 ```
 
+- ტესტები (დაცვამდე): `.venv\Scripts\python -m pytest -q tests`
+- დასაბეჭდი რუკა: `docs/print/` (ხელახლა: `.venv\Scripts\python backend\print_map.py`)
 - კომპიუტერზე: http://localhost:5000
 - ტელეფონზე (იმავე Wi-Fi-ში): `https://<კომპიუტერის IP>:5443`. პირველად გამოჩნდება გაფრთხილება: „Advanced → Proceed“. თუ ტელეფონი ვერ უკავშირდება, Windows Firewall-ში Python-ს ნებართვა უნდა მიეცეს.
 
