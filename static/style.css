@@ -114,6 +114,7 @@ body.r-driver .mapctl{bottom:calc(var(--sheet-h,240px) + 12px)}
 .btn.ghost{background:transparent;border:1.5px solid var(--line)}
 .btn.text{background:none;min-height:46px;color:var(--bad);font-weight:600;font-size:15px}
 .btn.full{width:100%}
+a.btn{text-decoration:none}
 .btn.sm{min-height:42px;padding:0 14px;font-size:14px;border-radius:12px}
 .btn:disabled{opacity:.4;cursor:not-allowed}
 .btn .price{opacity:.65;font-weight:600}

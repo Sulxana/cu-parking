@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CU Parking · 3D</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<style>
+html,body{margin:0;height:100%;background:#dfe4e9;font-family:"Inter","Noto Sans Georgian",system-ui,sans-serif;overflow:hidden}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.bar{position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));display:flex;justify-content:space-between;gap:8px;pointer-events:none}
+.pill{pointer-events:auto;display:flex;align-items:center;gap:8px;height:44px;padding:0 16px;border-radius:999px;background:rgba(255,255,255,.92);box-shadow:0 2px 10px rgba(0,0,0,.12);font-weight:700;font-size:15px;color:#111;text-decoration:none;border:0;cursor:pointer}
+.info{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));max-width:420px;margin:0 auto;background:rgba(255,255,255,.95);border-radius:20px;box-shadow:0 8px 30px rgba(0,0,0,.18);padding:14px 18px;font-size:15px;color:#111}
+.info b{font-size:22px}
+.leg{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;font-size:13px;color:#555}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="პარკინგის 3D მოდელი"></canvas>
+<div class="bar"><a class="pill" href="/">← CU Parking</a><button class="pill" id="view" type="button">ზემოდან</button></div>
+<div class="info" id="info"><b>3D ხედი</b><div>ატრიალე თითით, ორი თითით გაადიდე. შეეხე ადგილს.</div>
+ <div class="leg"><span><i style="background:#fff;border:1px solid #c9a200"></i>თავისუფალი</span><span><i style="background:#ffc21f"></i>დაჯავშნილი</span><span><i style="background:#7b8591"></i>დაკავებული</span></div></div>
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const SL = { free: 'თავისუფალი', hold: 'დაჯავშნილი', parked: 'დაკავებული' };
+const canvas = $('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#dfe4e9');
+scene.fog = new THREE.Fog('#dfe4e9', 140, 260);
+const cam = new THREE.PerspectiveCamera(45, 1, .5, 600);
+const ctl = new THREE.OrbitControls(cam, canvas);
+ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI / 2.1; ctl.minDistance = 10; ctl.maxDistance = 200;
+scene.add(new THREE.HemisphereLight('#ffffff', '#8a8f94', .8));
+const sun = new THREE.DirectionalLight('#fff7ea', .8);
+sun.position.set(50, 80, 20); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -70, right: 70, top: 70, bottom: -70, near: 10, far: 220 });
+sun.target.position.set(8, 0, 47); scene.add(sun, sun.target);
+
+const M = c => new THREE.MeshLambertMaterial({ color: c });
+function box(x0, x1, y0, y1, z0, z1, m) { const o = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0), m); o.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); o.castShadow = o.receiveShadow = true; scene.add(o); return o; }
+function flat(x0, x1, z0, z1, y, m) { const o = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), m); o.rotation.x = -Math.PI / 2; o.position.set((x0 + x1) / 2, y, (z0 + z1) / 2); o.receiveShadow = true; scene.add(o); return o; }
+const wall = M('#e7dfd2'), roof = M('#b8644c');
+// ground, yard, street
+flat(-60, 80, -40, 140, 0, M('#c9ced3'));
+flat(0, 16.7, 0, 93.7, .01, M('#eceef0'));
+flat(16.8, 21, -40, 140, .012, M('#b6bcc2'));
+flat(5.7, 16.6, 37.4, 56.8, .02, M('#e3e6e9'));
+// building: east wing (3 storeys), north and south wings
+box(-12, 0, 0, 12, -6, 99, [wall, wall, roof, wall, wall, wall]);
+box(-30, 16.5, 0, 12, -14, 0, [wall, wall, roof, wall, wall, wall]);
+box(-30, 19, 0, 12, 93.7, 104, [wall, wall, roof, wall, wall, wall]);
+// windows on the facade
+const winM = M('#3c4a57');
+for (let z = 2; z < 92; z += 3.6) for (const y of [1.6, 5.4, 9.2]) box(-0.02, 0.05, y, y + 2, z, z + 1.4, winM);
+// raised pad, annex, booths, technical building, cage
+box(0.3, 5.6, 0, .3, 9, 37.4, M('#dfe2e6'));
+box(0, 5.7, 0, 4, 37.4, 51.3, [wall, wall, M('#cfc6b8'), wall, wall, wall]);
+box(14.8, 16.6, 0, 2.5, 33, 35.5, M('#9aa2ab')); box(14.8, 16.6, 0, 2.5, 35.9, 38.4, M('#9aa2ab'));
+box(12.9, 16.7, 0, 3, 61.3, 79.9, M('#a7aeb6'));
+for (let i = 0; i < 4; i++) box(13.6, 16, 3, 4.1, 62.8 + i * 4.2, 65.4 + i * 4.2, M('#eef0f2'));
+const cage = new THREE.Mesh(new THREE.BoxGeometry(2, 2.5, 13.5), new THREE.MeshBasicMaterial({ color: '#7d858d', wireframe: true }));
+cage.position.set(15.7, 1.25, 87); scene.add(cage);
+// fence with posts, gates
+const red = M('#b8403a');
+box(14.65, 14.75, 0, 1.6, 0, 32.8, red);
+for (let z = 0; z <= 32.8; z += 3) box(14.55, 14.85, 0, 1.8, z - .15, z + .15, M('#c8ccd0'));
+box(16.6, 16.75, 0, 1.6, 47, 60, red);
+const boom = box(16.3, 16.5, 1, 1.15, 39, 46.2, M('#ffffff')); boom.material = new THREE.MeshLambertMaterial({ color: '#e94f3f' });
+// trees beyond the fence
+for (const [x, z, r] of [[19, 4, 3.6], [19.5, 15, 4], [19, 26, 3.4]]) {
+  box(18.8, 19.2, 0, 3, z - .2, z + .2, M('#6b5340'));
+  const s = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), M('#4b8a4f')); s.position.set(x, 3 + r * .6, z); s.castShadow = true; scene.add(s);
+}
+
+// spots
+const lineM = new THREE.MeshBasicMaterial({ color: '#d1a300' });
+const holdM = new THREE.MeshLambertMaterial({ color: '#ffc21f', transparent: true, opacity: .85 });
+const carCols = ['#8d96a0', '#3d444c', '#c9ced3', '#a33b33', '#2d5a9e', '#d9d4c9'];
+const spotObj = {}, pick = [];
+function lineSeg(a, b, y) {
+  const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(len, .12), lineM);
+  m.rotation.x = -Math.PI / 2; m.rotation.z = -Math.atan2(dz, dx);
+  m.position.set((a[0] + b[0]) / 2, y, (a[1] + b[1]) / 2); scene.add(m);
+}
+function build(spots) {
+  spots.forEach((s, i) => {
+    const p = s.pts.map(q => [q[0] / 10, q[1] / 10]);
+    const y = s.zone === 'B' ? .32 : .03;
+    for (let k = 0; k < p.length; k++) lineSeg(p[k], p[(k + 1) % p.length], y + .01);
+    const shape = new THREE.Shape(p.map(q => new THREE.Vector2(q[0], -q[1])));
+    const floor = new THREE.Mesh(new THREE.ShapeGeometry(shape), holdM.clone());
+    floor.rotation.x = -Math.PI / 2; floor.position.y = y; floor.material.opacity = 0; floor.userData = s; scene.add(floor); pick.push(floor);
+    const e1 = Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]), e2 = Math.hypot(p[2][0] - p[1][0], p[2][1] - p[1][1]);
+    const [a, b] = e1 >= e2 ? [p[0], p[1]] : [p[1], p[2]];
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const cx = p.reduce((t, q) => t + q[0], 0) / p.length, cz = p.reduce((t, q) => t + q[1], 0) / p.length;
+    const car = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(4.2, .8, 1.8), M(carCols[i % carCols.length])); body.position.y = .65;
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.2, .6, 1.55), M('#262b31')); cab.position.set(-.2, 1.35, 0);
+    for (const m of [body, cab]) { m.castShadow = true; car.add(m); }
+    car.rotation.y = -ang; car.position.set(cx, y, cz); scene.add(car);
+    spotObj[s.id] = { floor, car };
+  });
+}
+function apply(spots) {
+  for (const s of spots) { const o = spotObj[s.id]; if (!o) continue; o.car.visible = s.status === 'parked'; o.floor.material.opacity = s.status === 'hold' ? .85 : 0; o.floor.userData = s; }
+}
+async function load() {
+  const S = await (await fetch('/api/state')).json();
+  if (!Object.keys(spotObj).length) build(S.spots);
+  apply(S.spots);
+}
+// picking
+const ray = new THREE.Raycaster(), v = new THREE.Vector2(); let down;
+canvas.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+  const r = canvas.getBoundingClientRect(); v.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(v, cam); const hit = ray.intersectObjects(pick)[0]; if (!hit) return;
+  const s = hit.object.userData;
+  $('info').innerHTML = `<b>${s.id}</b> · ${SL[s.status] || s.status}${s.type !== 'regular' ? ' · ' + (s.type === 'vip' ? 'VIP' : s.type === 'disabled' ? 'შშმ' : s.type) : ''}`;
+});
+let top = false;
+function setView() { if (top) { cam.position.set(8, 150, 47.1); ctl.target.set(8, 0, 47); } else { cam.position.set(60, 45, 95); ctl.target.set(6, 0, 44); } ctl.update(); $('view').textContent = top ? '3D' : 'ზემოდან'; }
+$('view').onclick = () => { top = !top; setView(); };
+function size() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
+addEventListener('resize', size); size(); setView();
+renderer.setAnimationLoop(() => { ctl.update(); renderer.render(scene, cam); });
+load(); setInterval(load, 2000);
+}
+</script>
+</body>
+</html>
