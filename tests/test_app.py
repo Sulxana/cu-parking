@@ -171,3 +171,20 @@ def test_nlp_understands_georgian_and_english(c):
 def test_camera_endpoint_reports_missing_model(c):
     st = c.get("/api/camera/status").get_json()
     assert "ready" in st
+
+
+def test_barrier_camera_watches_then_opens_once(c, monkeypatch):
+    """The gate phone sends every frame with act=false (look only); act=true asks the gate."""
+    seen = {"label": "car1", "plate": "AA-001-AA", "confidence": 0.99, "top": []}
+    monkeypatch.setattr(A.recogniser, "model", object())
+    monkeypatch.setattr(A.recogniser, "predict", lambda image: seen)
+    assert c.get("/gate").status_code == 200
+    c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
+    look = c.post("/api/camera", json={"image": "x", "act": False}).get_json()
+    assert look["gate"] is None and look["driver"] == "გიორგი"
+    assert c.get("/api/state").get_json()["parked_list"] == [] or all(
+        p["plate"] != "AA-001-AA" for p in c.get("/api/state").get_json()["parked_list"])
+    act = c.post("/api/camera", json={"image": "x", "gate": "enter", "act": True}).get_json()
+    assert act["gate"]["open"] is True
+    out = c.post("/api/camera", json={"image": "x", "gate": "exit", "act": True}).get_json()
+    assert out["gate"]["kind"] == "exit" and out["gate"]["open"] is True

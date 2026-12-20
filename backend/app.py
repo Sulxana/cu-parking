@@ -155,6 +155,12 @@ def index():
     return send_from_directory(STATIC, "index.html")
 
 
+@app.get("/gate")
+def gate_page():
+    """A phone on a stand plays the barrier camera: it watches the lane and opens by itself."""
+    return send_from_directory(STATIC, "gate.html")
+
+
 @app.get("/api/state")
 def api_state():
     with lock:
@@ -274,6 +280,12 @@ def api_camera():
         return jsonify({"ok": False, "error": "bad_image", "detail": str(e)[:120]}), 400
     out = {"ok": True, "vision": seen, "gate": None}
     if seen["plate"]:
+        with lock:
+            u = conn.execute("SELECT name FROM users WHERE plate=?", (seen["plate"],)).fetchone()
+        out["driver"] = u["name"] if u else None
+    # the barrier-camera phone looks at every frame with act=false and only asks the
+    # gate once the same car has been seen in a row (no log spam, one decision per car)
+    if seen["plate"] and b.get("act", True):
         with lock:
             now = clock.now()
             if b.get("gate") == "exit":

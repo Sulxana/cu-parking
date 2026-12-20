@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0c0f">
+<title>CU Parking · შლაგბაუმი</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<style>
+/* The barrier camera: one phone on a stand watches the lane, the neural network
+   reads the car, the knowledge base decides, the barrier opens by itself. */
+:root{--bg:#0b0c0f;--card:#16181c;--ink:#f3f4f6;--mut:#8b929b;--line:#25282e;--acc:#5c8dff;--ok:#3fcf7f;--bad:#ff6b6f;--amber:#ffbf1f;
+  --font:"Inter","Noto Sans Georgian",system-ui,-apple-system,sans-serif;--ease:cubic-bezier(.2,.8,.2,1)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 var(--font);-webkit-font-smoothing:antialiased;overscroll-behavior:none}
+button{font:inherit;color:inherit;touch-action:manipulation;cursor:pointer}
+.wrap{max-width:1100px;margin:0 auto;min-height:100%;padding:calc(env(safe-area-inset-top) + 12px) 14px calc(env(safe-area-inset-bottom) + 14px);display:grid;gap:12px;grid-template-rows:auto auto 1fr}
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;white-space:nowrap}
+.logo{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--acc);color:#fff;font-weight:800}
+.brand small{display:block;font-weight:500;color:var(--mut);font-size:12px}
+.seg{display:flex;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:3px}
+.seg button{border:0;background:none;padding:8px 14px;border-radius:999px;font-weight:600;font-size:14px;color:var(--mut)}
+.seg button.on{background:var(--ink);color:var(--bg)}
+.main{display:grid;gap:12px}
+@media (min-width:820px){.main{grid-template-columns:1.1fr 1fr;align-items:start}}
+.cam{position:relative;aspect-ratio:1;border-radius:22px;overflow:hidden;background:#000;border:1px solid var(--line)}
+.cam video{width:100%;height:100%;object-fit:cover;display:block}
+.guide{position:absolute;inset:9%;pointer-events:none;border-radius:14px;
+  background:linear-gradient(var(--c),var(--c)) 0 0/28px 3px no-repeat,linear-gradient(var(--c),var(--c)) 0 0/3px 28px no-repeat,
+  linear-gradient(var(--c),var(--c)) 100% 0/28px 3px no-repeat,linear-gradient(var(--c),var(--c)) 100% 0/3px 28px no-repeat,
+  linear-gradient(var(--c),var(--c)) 0 100%/28px 3px no-repeat,linear-gradient(var(--c),var(--c)) 0 100%/3px 28px no-repeat,
+  linear-gradient(var(--c),var(--c)) 100% 100%/28px 3px no-repeat,linear-gradient(var(--c),var(--c)) 100% 100%/3px 28px no-repeat;--c:rgba(255,255,255,.85);transition:--c .3s}
+.cam.hit .guide{--c:var(--ok)} .cam.miss .guide{--c:var(--bad)} .cam.ask .guide{--c:var(--amber)}
+.live{position:absolute;left:12px;top:12px;display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.55);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);padding:6px 12px;border-radius:999px;font-size:13px;font-weight:600}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--bad);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.3}}
+.seen{position:absolute;left:12px;right:12px;bottom:12px;background:rgba(0,0,0,.6);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:14px;padding:10px 12px;font-size:14px}
+.seen .row{display:flex;justify-content:space-between;gap:10px}
+.bar{height:5px;border-radius:9px;background:rgba(255,255,255,.18);margin-top:7px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:9px;background:var(--ok);transition:width .3s var(--ease)}
+.start{position:absolute;inset:0;display:grid;place-items:center;align-content:center;gap:12px;padding:24px;text-align:center;background:radial-gradient(circle at 50% 40%,#1c2230,#000)}
+.btn{border:0;border-radius:16px;padding:15px 22px;font-weight:700;font-size:16px;background:var(--acc);color:#fff}
+.btn.ok{background:var(--ok);color:#06240f}
+.btn.ghost{background:var(--card);border:1px solid var(--line);color:var(--ink)}
+.mut{color:var(--mut);font-size:14px;margin:0}
+.side{display:grid;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:16px}
+#barrierCard{display:flex;gap:14px;align-items:center}
+.barrier{flex:0 0 104px;width:104px;height:104px}
+.arm{transform-origin:26px 100.5px;transition:transform 1s var(--ease)}
+.open .arm{transform:rotate(-82deg)}
+.lamp{transition:fill .3s}
+.status{flex:1;min-height:104px;display:grid;align-content:center;gap:6px}
+.status h2{margin:0;font-size:22px;line-height:1.2;letter-spacing:-.01em}
+.status.ok h2{color:var(--ok)} .status.bad h2{color:var(--bad)} .status.ask h2{color:var(--amber)}
+.status .sub{color:var(--mut);font-size:15px}
+.plate{display:inline-block;font-weight:800;letter-spacing:.04em;background:#fff;color:#111;border-radius:6px;padding:1px 8px;border-left:7px solid #2f6bff;font-size:15px}
+.why{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.why span{font-size:12.5px;font-weight:600;padding:4px 9px;border-radius:999px;background:rgba(63,207,127,.14);color:var(--ok)}
+.why.bad span{background:rgba(255,107,111,.14);color:var(--bad)}
+.foot{display:flex;justify-content:space-between;align-items:center;gap:10px;color:var(--mut);font-size:13px}
+.foot a{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <div class="top">
+  <div class="brand"><span class="logo">P</span><span>CU Parking<small id="tTitle"></small></span></div>
+  <div class="seg" id="mode"><button type="button" data-m="enter"></button><button type="button" data-m="exit"></button></div>
+ </div>
+
+ <div class="main">
+  <div class="cam" id="cam">
+   <video id="video" playsinline muted autoplay></video>
+   <div class="guide"></div>
+   <div class="live" id="live" hidden><i></i><span id="liveTxt"></span></div>
+   <div class="seen" id="seen" hidden></div>
+   <div class="start" id="start">
+    <button type="button" class="btn" id="startBtn"></button>
+    <p class="mut" id="startHint"></p>
+   </div>
+  </div>
+
+  <div class="side">
+   <div class="card" id="barrierCard">
+    <svg class="barrier" viewBox="0 0 130 130" aria-hidden="true">
+     <rect x="0" y="124" width="130" height="6" rx="3" fill="#2a2e35"/>
+     <rect x="12" y="92" width="28" height="34" rx="5" fill="#3a3f47"/>
+     <circle class="lamp" id="lamp" cx="26" cy="84" r="6" fill="#ff6b6f"/>
+     <g class="arm">
+      <rect x="20" y="96" width="108" height="9" rx="4.5" fill="#f3f4f6"/>
+      <g fill="#e5484d"><rect x="46" y="96" width="14" height="9"/><rect x="74" y="96" width="14" height="9"/><rect x="102" y="96" width="14" height="9"/></g>
+      <circle cx="26" cy="100.5" r="6.5" fill="#8b929b"/>
+     </g>
+    </svg>
+    <div class="status" id="status"></div>
+   </div>
+   <div class="foot"><span id="model"></span><a href="/" id="back"></a></div>
+  </div>
+ </div>
+</div>
+
+<script src="i18n.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const store = { get(k, d) { try { return localStorage.getItem(k) ?? d } catch (e) { return d } }, set(k, v) { try { localStorage.setItem(k, v) } catch (e) {} } };
+const lang = store.get('cu-lang', 'ka');
+const T = {
+  ka: { title: 'შლაგბაუმის კამერა', enter: 'შესვლა', exit: 'გასვლა', start: 'კამერის ჩართვა', hint: 'დადე ტელეფონი სადგამზე და მიმართე ზოლს, საიდანაც მანქანა შემოდის.',
+    https: 'კამერა მხოლოდ HTTPS-ით მუშაობს. გახსენი https://<კომპიუტერის IP>:5443/gate', live: 'ცოცხლად', waiting: 'მანქანას ველოდები…', waitSub: 'კამერა ყოველ წამს ამოწმებს ზოლს',
+    looking: 'ვამოწმებ…', welcome: 'შემობრძანდით, {n}!', welcomeG: 'შემობრძანდით!', spot: 'ადგილი {s}', bye: 'ნახვამდის, {n}!', byeG: 'ნახვამდის!', pay: 'ღირებულება {m}', booth: 'გადახდა ჯიხურთან',
+    nobook: 'ჯავშანი არ არის', nobookSub: 'შლაგბაუმი დაკეტილია · ჯერ დაჯავშნე აპში', inside: 'უკვე შიგნითაა', notin: 'ეს მანქანა შიგნით არ არის', unsure: 'კამერა ეჭვობს · {c}%', unsureSub: 'დაცვამ უნდა დაადასტუროს',
+    confirm: 'დაცვამ დაადასტურა — გაღება', loading: 'მოდელი იტვირთება…', nomodel: 'კამერის მოდელი არ არის', empty: 'ცარიელი ზოლი', model: 'CNN · სიზუსტე {a}%', back: 'აპში დაბრუნება', err: 'სერვერთან კავშირი არ არის' },
+  en: { title: 'Barrier camera', enter: 'Entry', exit: 'Exit', start: 'Turn camera on', hint: 'Put the phone on a stand and point it at the lane the car comes in by.',
+    https: 'The camera needs HTTPS. Open https://<computer IP>:5443/gate', live: 'Live', waiting: 'Waiting for a car…', waitSub: 'The camera checks the lane every second',
+    looking: 'Checking…', welcome: 'Welcome, {n}!', welcomeG: 'Welcome!', spot: 'Spot {s}', bye: 'Goodbye, {n}!', byeG: 'Goodbye!', pay: 'Total {m}', booth: 'Pay at the booth',
+    nobook: 'No booking', nobookSub: 'The barrier stays closed · book in the app first', inside: 'Already inside', notin: 'This car is not inside', unsure: 'Camera unsure · {c}%', unsureSub: 'Security must confirm',
+    confirm: 'Security confirmed — open', loading: 'Model is loading…', nomodel: 'No camera model', empty: 'Empty lane', model: 'CNN · accuracy {a}%', back: 'Back to the app', err: 'No connection to the server' },
+}[lang] || {};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const t = (k, p = {}) => (T[k] ?? k).replace(/\{(\w+)\}/g, (_, n) => esc(p[n]));
+const kb = k => (I18N[lang] || I18N.ka)['kb_' + k] || k;
+const money = v => (Math.round((+v || 0) * 100) / 100).toFixed(2).replace('.', lang === 'ka' ? ',' : '.') + ' ₾';
+const post = async (url, data) => (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })).json();
+
+const STABLE_SURE = 2, STABLE_UNSURE = 4, EMPTY_TO_RESET = 2, OPEN_MS = 5000, GAP_MS = 300;
+let mode = store.get('cu-gate-mode', 'enter');
+let running = false, streak = { label: null, n: 0 }, empty = 0, locked = null, closeT = null, pending = null;
+
+document.documentElement.lang = lang;
+$('tTitle').textContent = t('title');
+$('startBtn').textContent = t('start');
+$('startHint').textContent = window.isSecureContext ? t('hint') : t('https');
+$('liveTxt').textContent = t('live');
+$('back').textContent = t('back');
+for (const b of $('mode').children) b.textContent = t(b.dataset.m);
+
+function setMode(m) {
+  mode = m; store.set('cu-gate-mode', m); locked = null; streak = { label: null, n: 0 };
+  for (const b of $('mode').children) b.classList.toggle('on', b.dataset.m === m);
+  idle();
+}
+$('mode').onclick = e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); };
+
+function status(kind, title, sub = '', extra = '') {
+  $('status').className = 'status ' + kind;
+  $('status').innerHTML = `<h2>${title}</h2>${sub ? `<div class="sub">${sub}</div>` : ''}${extra}`;
+  $('cam').className = 'cam ' + ({ ok: 'hit', bad: 'miss', ask: 'ask' }[kind] || '');
+}
+function idle() { pending = null; if (running) status('', t('waiting'), t('waitSub')); }
+function barrier(open) {
+  $('barrierCard').classList.toggle('open', open);
+  $('lamp').setAttribute('fill', open ? '#3fcf7f' : '#ff6b6f');
+  clearTimeout(closeT);
+  if (open) closeT = setTimeout(() => barrier(false), OPEN_MS);
+}
+function chime(ok) {
+  try {
+    navigator.vibrate && navigator.vibrate(ok ? 60 : [40, 60, 40]);
+    const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain();
+    o.frequency.value = ok ? 880 : 220; o.connect(g); g.connect(a.destination);
+    g.gain.setValueAtTime(.12, a.currentTime); g.gain.exponentialRampToValueAtTime(.001, a.currentTime + .35);
+    o.start(); o.stop(a.currentTime + .36);
+  } catch (e) {}
+}
+
+/* the centre square of the frame, like the network was trained on (vision.load_image) */
+function grab() {
+  const v = $('video'), w = v.videoWidth, h = v.videoHeight;
+  if (!w) return null;
+  const s = Math.min(w, h), c = document.createElement('canvas');
+  c.width = c.height = 320;
+  c.getContext('2d').drawImage(v, (w - s) / 2, (h - s) / 2, s, s, 0, 0, 320, 320);
+  return c.toDataURL('image/jpeg', .85);
+}
+
+function showSeen(v) {
+  const box = $('seen'); box.hidden = false;
+  const pct = Math.round(v.confidence * 100);
+  box.innerHTML = `<div class="row"><b>${v.plate ? `<span class="plate">${esc(v.plate)}</span>` : t('empty')}</b><span>${pct}%</span></div>
+    <div class="bar"><i style="width:${pct}%;background:${v.confidence >= .8 ? 'var(--ok)' : 'var(--amber)'}"></i></div>`;
+}
+
+/* show what the gate rules (knowledge base) decided */
+function show(g, driver) {
+  const plate = `<span class="plate">${esc(g.plate || '')}</span>`;
+  const why = g.why && g.why.length ? `<div class="why ${g.open ? '' : 'bad'}">${g.why.map(k => `<span>${g.open ? '✓' : '✕'} ${esc(kb(k))}</span>`).join('')}</div>` : '';
+  if (g.open && g.kind === 'enter') { barrier(true); chime(true); status('ok', driver ? t('welcome', { n: driver }) : t('welcomeG'), `${plate} · ${t('spot', { s: g.spot })}`, why); }
+  else if (g.open) { barrier(true); chime(true); status('ok', driver ? t('bye', { n: driver }) : t('byeG'), `${plate} · ${g.booth ? t('booth') : t('pay', { m: money(g.total) })}`); }
+  else if (g.reason === 'confirm') {
+    chime(false); pending = g;
+    status('ask', t('unsure', { c: Math.round(g.confidence * 100) }), `${plate} · ${t('unsureSub')}`, `${why}<button type="button" class="btn ok" id="okBtn" style="margin-top:8px">${t('confirm')}</button>`);
+    $('okBtn').onclick = confirmOpen;
+  }
+  else { chime(false); barrier(false); status('bad', t({ no_booking: 'nobook', already_inside: 'inside', not_inside: 'notin' }[g.reason] || 'nobook'), `${plate} · ${g.reason === 'no_booking' ? t('nobookSub') : esc(g.spot || '')}`, why); }
+}
+
+async function confirmOpen() {
+  const g = pending; if (!g) return;
+  const r = g.kind === 'exit' ? await post('/api/gate/exit', { plate: g.plate })
+                              : await post('/api/gate/enter', { plate: g.plate, confidence: g.confidence, confirmed: true });
+  if (r.ok) show({ kind: g.kind, plate: g.plate, ...r.result }, g.driver);
+  pending = null;
+}
+
+async function decide(image, seen) {
+  locked = seen.plate;                                     // one decision per car, until the lane is empty
+  const r = await post('/api/camera', { image, gate: mode, act: true });
+  if (!r.ok || !r.gate) return;
+  const g = { ...r.gate, plate: r.gate.plate || seen.plate, driver: r.driver };
+  show(g, r.driver);
+}
+
+async function tick() {
+  if (!running) return;
+  try {
+    const image = grab();
+    if (image) {
+      const r = await post('/api/camera', { image, act: false });
+      if (!r.ok) status('', t(r.error === 'no_model' ? 'nomodel' : 'loading'));
+      else {
+        const v = r.vision; showSeen(v);
+        if (!v.plate) {                                    // empty lane
+          streak = { label: null, n: 0 };
+          if (++empty >= EMPTY_TO_RESET && locked) { locked = null; if (!$('barrierCard').classList.contains('open')) idle(); }
+          else if (!locked && !pending) idle();
+        } else if (v.plate !== locked) {                    // a new car: wait until it is seen in a row
+          empty = 0;
+          streak = streak.label === v.label ? { label: v.label, n: streak.n + 1 } : { label: v.label, n: 1 };
+          if (streak.n >= (v.confidence >= .8 ? STABLE_SURE : STABLE_UNSURE)) await decide(image, v);
+          else if (!pending) status('', t('looking'), `<span class="plate">${esc(v.plate)}</span>`);
+        } else empty = 0;
+      }
+    }
+  } catch (e) { status('bad', t('err')); }
+  setTimeout(tick, GAP_MS);
+}
+
+$('startBtn').onclick = async () => {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 960 } }, audio: false });
+    $('video').srcObject = s; await $('video').play();
+  } catch (e) { $('startHint').textContent = t('https'); return; }
+  try { navigator.wakeLock && await navigator.wakeLock.request('screen'); } catch (e) {}
+  $('start').hidden = true; $('live').hidden = false;
+  running = true; idle(); tick();
+};
+document.addEventListener('visibilitychange', async () => {
+  if (!document.hidden && running) try { navigator.wakeLock && await navigator.wakeLock.request('screen'); } catch (e) {}
+});
+
+fetch('/api/camera/status').then(r => r.json()).then(s => {
+  const a = s.report && (s.report.accuracy ?? s.report.test_accuracy);
+  $('model').textContent = a != null ? t('model', { a: Math.round(a * (a <= 1 ? 100 : 1)) }) : '';
+}).catch(() => {});
+setMode(mode);
+status('', t('waiting'), t('hint'));
+}
+</script>
+</body>
+</html>
