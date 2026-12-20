@@ -297,3 +297,15 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .bubble{margin-top:10px;background:var(--acc-soft);color:var(--ink);border-radius:18px 18px 18px 6px;padding:10px 14px;font-weight:600;font-size:15px;animation:enter .3s var(--ease) both}
 .bubble.bad{background:color-mix(in srgb,var(--bad) 12%,transparent)}
 .bubble small{display:block;font-weight:500;font-size:12px;color:var(--mut);margin-top:3px}
+
+/* ---------- camera (neural network) ---------- */
+.cam-slot{border-radius:var(--r);overflow:hidden;background:var(--soft)}
+.cam-slot.on{aspect-ratio:4/3;background:#000}
+.cam-video{display:block;width:100%;height:100%;object-fit:cover}
+.upl{cursor:pointer}
+.seen{display:grid;gap:4px;padding:12px 14px;border-radius:var(--r-sm);background:var(--soft);animation:enter .3s var(--ease) both}
+.seen b{font-size:22px;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+.seen.none b{letter-spacing:0;font-size:16px}
+.seen span{font-size:13px;color:var(--mut)}
+.seen .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.seen .bar i{display:block;height:100%;border-radius:3px}

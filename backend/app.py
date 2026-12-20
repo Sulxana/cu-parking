@@ -14,6 +14,7 @@ import nlp
 import optimize
 import search
 import uncertainty
+import vision
 from clock import SimClock
 
 STATIC = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -48,6 +49,8 @@ def recompute():
 
 
 recompute()
+recogniser = vision.Recogniser()
+threading.Thread(target=recogniser.load, daemon=True).start()   # TensorFlow loads in the background
 
 
 def body():
@@ -248,6 +251,40 @@ def api_enter():
     b = body()
     conf = b.get("confidence")
     return run(parking.gate_enter, b["plate"], None if conf is None else float(conf), bool(b.get("confirmed")))
+
+
+@app.get("/api/camera/status")
+def api_camera_status():
+    report = {}
+    path = os.path.join(os.path.dirname(vision.MODEL_PATH), "report.json")
+    if os.path.exists(path):
+        report = json.load(open(path, encoding="utf-8"))
+    return jsonify({"ready": recogniser.ready, "error": recogniser.error, "report": report, "plates": vision.PLATES})
+
+
+@app.post("/api/camera")
+def api_camera():
+    """Neural network: recognise the car in a camera frame, then ask the gate rules."""
+    b = body()
+    if not recogniser.ready:
+        return jsonify({"ok": False, "error": recogniser.error or "loading"}), 503
+    try:
+        seen = recogniser.predict(b["image"])
+    except Exception as e:
+        return jsonify({"ok": False, "error": "bad_image", "detail": str(e)[:120]}), 400
+    out = {"ok": True, "vision": seen, "gate": None}
+    if seen["plate"]:
+        with lock:
+            now = clock.now()
+            if b.get("gate") == "exit":
+                if seen["confidence"] >= parking.CAMERA_THRESHOLD:
+                    out["gate"] = {"kind": "exit", **parking.gate_exit(conn, now, seen["plate"])}
+                else:
+                    out["gate"] = {"kind": "exit", "open": False, "reason": "confirm", "plate": seen["plate"],
+                                   "confidence": seen["confidence"]}
+            else:
+                out["gate"] = {"kind": "enter", **parking.gate_enter(conn, now, seen["plate"], seen["confidence"])}
+    return jsonify(out)
 
 
 @app.post("/api/topup")

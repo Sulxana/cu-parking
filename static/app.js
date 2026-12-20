@@ -12,6 +12,9 @@ let seenReceipt = +store.get('cu-receipt', '0');
 let S = null, sel = null, eta = null, gateResult = null, guestOpen = false;
 let best = null;   // ranked best spots from the Search module (A*)
 let chat = null;   // last NLP answer
+let camState = { status: null, stream: null, seen: null, busy: false };   // camera (neural network)
+const camVideo = Object.assign(document.createElement('video'), { autoplay: true, muted: true, playsInline: true });
+camVideo.className = 'cam-video';
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const haptic = () => { try { if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(8) } catch (e) {} };
 
@@ -360,6 +363,31 @@ async function ask(text) {
   const i = $('ask'); if (i) i.value = '';
   await refresh(); render(true);
 }
+async function camStatus() { try { camState.status = await (await fetch('/api/camera/status')).json(); } catch (e) {} }
+async function camOn() {
+  try {
+    camState.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 960 } }, audio: false });
+    camVideo.srcObject = camState.stream; render(true);
+  } catch (e) { toast(t('cam_denied')); }
+}
+function frame() {
+  const c = document.createElement('canvas'), w = camVideo.videoWidth, h = camVideo.videoHeight;
+  if (!w) return null;
+  c.width = w; c.height = h; c.getContext('2d').drawImage(camVideo, 0, 0, w, h);
+  return c.toDataURL('image/jpeg', .85);
+}
+async function scan(gate, image) {
+  if (camState.busy) return;
+  image = image || (camState.stream && frame());
+  if (!image) { toast(t('cam_denied')); return; }
+  camState.busy = true; haptic();
+  try {
+    const r = await (await fetch('/api/camera', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image, gate }) })).json();
+    if (!r.ok) { toast(t(r.error === 'no_model' ? 'cam_nomodel' : 'cam_loading')); return; }
+    camState.seen = r.vision;
+    if (r.gate) gateResult = r.gate;
+  } finally { camState.busy = false; await refresh(); render(true); }
+}
 function feed(n = 12) {
   return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost) })}</li>`).join('')}</ul>`;
 }
@@ -375,7 +403,14 @@ function guardView() {
   if (r && r.kind === 'exit') banner = r.open ? `<div class="banner ok">✓ ${t('r_exit', { total: money(r.total) })}${r.booth ? ' · ' + t('paid_booth') : ''}</div>` : `<div class="banner bad">✕ ${t('r_notin')}</div>`;
   const free = S.spots.filter(s => s.status === 'free' && (s.type === 'regular' || s.type === 'vip'));
   const inside = S.parked_list.map(p => `<div class="li"><div><span class="plate">${esc(p.plate)}</span><small>${esc(p.spot_id)} · ${hm(p.arrived_at)}${p.created_by === 'guard' ? ' · ' + t('guest') : ''}</small></div><button type="button" class="li-btn" data-exit="${esc(p.plate)}">${t('exit')}</button></div>`).join('') || `<p class="empty">${t('no_cars')}</p>`;
-  return `<div class="card stack"><p class="h3" style="margin:0">${t('gate')}</p>
+  const st = camState.status || {}, seen = camState.seen;
+  const camCard = `<div class="card stack"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('cam_title')} · AI</p>${st.report && st.report.accuracy != null ? `<span class="badge">${t('cam_acc', { a: Math.round(st.report.accuracy * 100), n: st.report.images })}</span>` : ''}</div>
+      ${!st.ready ? `<p class="mut">${t(st.error === 'no_model' ? 'cam_nomodel' : 'cam_loading')}</p>` : ''}
+      <div class="cam-slot ${camState.stream ? 'on' : ''}" id="camSlot">${camState.stream ? '' : `<button type="button" class="btn ghost full" data-act="camon">${t('cam_on')}</button>`}</div>
+      <div class="grid2"><button type="button" class="btn pri" data-act="scan-in" ${st.ready ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>${t('cam_scan_in')}</button><button type="button" class="btn ghost" data-act="scan-out" ${st.ready ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>${t('cam_scan_out')}</button></div>
+      <label class="btn sm ghost full upl" for="camFile">${t('cam_upload')}<input id="camFile" type="file" accept="image/*" capture="environment" hidden></label>
+      ${seen ? `<div class="seen ${seen.plate ? '' : 'none'}"><b>${seen.plate ? esc(seen.plate) : t('cam_none')}</b><span>${t('cam_seen', { l: seen.label === 'none' ? t('label_none') : t('label_car', { n: seen.label.replace('car', '') }), c: Math.round(seen.confidence * 100) })}</span><div class="bar"><i style="width:${Math.round(seen.confidence * 100)}%;background:${seen.confidence >= .8 ? 'var(--ok)' : 'var(--amber)'}"></i></div></div>` : ''}</div>`;
+  return camCard + `<div class="card stack"><p class="h3" style="margin:0">${t('gate')}</p>
       <input id="g-plate" class="plate-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AA-001-AA" aria-label="${t('plate')}">
       <div class="grid2"><button type="button" class="btn pri" data-act="enter">${t('enter')}</button><button type="button" class="btn ghost" data-act="exit">${t('exit')}</button></div>${banner}</div>
     <details id="guest" ${guestOpen ? 'open' : ''}><summary>${t('add_guest')}</summary><div class="stack"><p class="mut" style="margin-top:-6px">${t('guest_or_driver')}</p>
@@ -451,6 +486,8 @@ function render(force) {
   for (const [id, v] of Object.entries(keep)) { const e = $(id); if (e) e.value = v; }
   if (act && $(act)) $(act).focus();
   const gd = $('guest'); if (gd) gd.addEventListener('toggle', () => { guestOpen = gd.open; });
+  const slot = $('camSlot'); if (slot && camState.stream && camVideo.parentNode !== slot) slot.appendChild(camVideo);
+  const cf = $('camFile'); if (cf) cf.onchange = () => { const f = cf.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => scan('enter', r.result); r.readAsDataURL(f); cf.value = ''; };
 }
 function applyChrome() {
   document.documentElement.lang = lang;
@@ -499,7 +536,7 @@ const openMenu = on => {
 $('menuBtn').onclick = () => { haptic(); openMenu(true); };
 $('menuClose').onclick = $('scrim').onclick = () => openMenu(false);
 addEventListener('keydown', e => { if (e.key === 'Escape' && $('menu').classList.contains('on')) openMenu(false); });
-$('roleSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; store.set('cu-role', role); sel = null; gateResult = null; applyChrome(); };
+$('roleSeg').onclick = async e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; store.set('cu-role', role); sel = null; gateResult = null; if (role === 'guard') await camStatus(); applyChrome(); };
 $('langSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; lang = b.dataset.lang; store.set('cu-lang', lang); applyChrome(); };
 $('themeSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; document.documentElement.dataset.theme = b.dataset.theme; store.set('cu-theme', b.dataset.theme); applyChrome(); };
 $('user').onchange = e => { userId = +e.target.value; store.set('cu-user', userId); sel = null; firstLoad = true; refresh(); };
@@ -530,9 +567,11 @@ $('panel').addEventListener('click', async e => {
     }
   }
   else if (a === 'confirm' && gateResult) {
-    const j = await api('/api/gate/enter', { plate: gateResult.plate, confidence: gateResult.confidence, confirmed: true });
-    if (j.ok) gateResult = { kind: 'enter', ...j.result };
+    if (gateResult.kind === 'exit') { const j = await api('/api/gate/exit', { plate: gateResult.plate }); if (j.ok) gateResult = { kind: 'exit', ...j.result }; }
+    else { const j = await api('/api/gate/enter', { plate: gateResult.plate, confidence: gateResult.confidence, confirmed: true }); if (j.ok) gateResult = { kind: 'enter', ...j.result }; }
   }
+  else if (a === 'camon') { await camOn(); return; }
+  else if (a === 'scan-in' || a === 'scan-out') { await scan(a === 'scan-in' ? 'enter' : 'exit'); return; }
   else if (a === 'topup') { await api('/api/topup', { user_id: userId, amount: 10 }); }
   else if (a === 'dyn') { await api('/api/admin/dynamic', { on: !S.dynamic }); }
   else if (a === 'recompute') { const j = await api('/api/admin/recompute'); if (j.ok) toast(t('ev_recompute')); }
@@ -551,6 +590,5 @@ $('panel').addEventListener('click', async e => {
   if (b.dataset.type) drawMap();
 });
 
-refresh();
-setInterval(refresh, 1000);
+camStatus().then(() => { refresh(); setInterval(refresh, 1000); setInterval(() => { if (role === 'guard' && !(camState.status && camState.status.ready)) camStatus(); }, 4000); });
 }
