@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, data TEXT);
 """
 
-SCHEMA_VERSION = 2   # bump when the schema changes: the demo database is rebuilt
+SCHEMA_VERSION = 3   # bump when the schema changes: the demo database is rebuilt
 
 DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
     (1, "გიორგი", "student", "AA-001-AA", 0, 20.0),
@@ -59,7 +59,7 @@ def reset(conn, now):
     """Drop everything and load the demo state: about half the lot is busy."""
     conn.executescript("DROP TABLE IF EXISTS spots; DROP TABLE IF EXISTS users;"
                        "DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS tariffs;"
-                       "DROP TABLE IF EXISTS events;")
+                       "DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS occupancy;")
     conn.executescript(SCHEMA)
     for s in build_spots():
         conn.execute("INSERT INTO spots VALUES (?,?,?,?,?)",
@@ -81,6 +81,8 @@ def reset(conn, now):
         conn.execute("INSERT INTO bookings (plate, spot_id, created_by, status, created_at,"
                      " eta_at, base_rate) VALUES (?,?,?,?,?,?,?)",
                      (plate, spot, "app", "hold", now - 300, now + 900, 0.95))
+    import data_gen
+    data_gen.seed(conn, now)   # simulated history for Uncertainty and ML
     log(conn, now, "reset")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

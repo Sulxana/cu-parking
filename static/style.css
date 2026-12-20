@@ -264,3 +264,9 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .wchip.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
 .wchip.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,transparent)}
 .confirm{display:grid;gap:8px;border:1.5px solid var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent);border-radius:var(--r);padding:14px;animation:enter .3s var(--ease) both}
+
+/* ---------- uncertainty: probability bars ---------- */
+.prob{display:flex;align-items:center;gap:10px}
+.prob .bar{width:72px;height:8px;border-radius:4px;background:var(--soft);overflow:hidden}
+.prob i{display:block;height:100%;border-radius:4px;transition:width .6s var(--ease)}
+.prob b{min-width:38px;text-align:right;font-variant-numeric:tabular-nums;font-size:14px}

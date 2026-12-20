@@ -3,8 +3,10 @@
   "configurations": [
     {
       "name": "cu-parking",
-      "runtimeExecutable": "python",
-      "runtimeArgs": ["backend/app.py"],
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "backend/app.py"
+      ],
       "port": 5000
     }
   ]

@@ -12,7 +12,7 @@ let seenReceipt = +store.get('cu-receipt', '0');
 let S = null, sel = null, eta = null, gateResult = null, guestOpen = false;
 let best = null;   // ranked best spots from the Search module (A*)
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const haptic = () => { try { navigator.vibrate?.(8) } catch (e) {} };
+const haptic = () => { try { if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(8) } catch (e) {} };
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const t = (k, p = {}) => (I18N[lang][k] ?? k).replace(/\{(\w+)\}/g, (_, n) => esc(p[n]));
@@ -340,7 +340,7 @@ function driverView() {
     <div class="between mt16" style="align-items:center"><p class="h3" style="margin:0">${t('zones')}</p><span class="mut" data-k="free">${t('free_n', { n: freeMine })}</span></div>
     <div class="zones mt8" data-k="zones">${zones}</div>
     <p class="mut mt12" data-k="prices">${t('park_rate', { p: money(S.park_price) })} · ${t('hold_rate', { p: money(S.hold_rate) })}</p>
-    <div class="between mt12" style="align-items:center"><span class="chip" data-k="bal">${t('balance')} <b>${money(me.balance)}</b></span><button type="button" class="btn sm ghost" data-act="topup">${t('topup')} <span class="tag">${t('demo')}</span></button></div></div>`];
+    <div class="between mt12" style="align-items:center"><div class="row" style="display:flex;gap:6px;flex-wrap:wrap"><span class="chip" data-k="bal">${t('balance')} <b>${money(me.balance)}</b></span><span class="chip">${t('reliab')} <b>${me.reliability.score}%</b></span></div><button type="button" class="btn sm ghost" data-act="topup">${t('topup')} <span class="tag">${t('demo')}</span></button></div></div>`];
 }
 function feed(n = 12) {
   return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost) })}</li>`).join('')}</ul>`;
@@ -380,7 +380,10 @@ function adminView() {
       <div class="seg3">${[1, 10, 60].map(v => `<button type="button" class="${S.speed === v ? 'on' : ''}" data-speed="${v}">×${v}</button>`).join('')}</div>
       <div class="grid2"><button type="button" class="btn sm" data-act="jump">+15 ${t('min')}</button><button type="button" class="btn sm ghost" data-act="reset">${t('restart')}</button></div></div>
     <div class="card"><p class="h3">${t('spot_type')}${s ? ' · <span style="color:var(--acc)">' + s.id + '</span>' : ''}</p>${s ? `<div class="opts four">${['regular', 'vip', 'staff', 'disabled'].map(v => `<button type="button" class="opt ${s.type === v ? 'on' : ''}" data-type="${v}">${t('t_' + v)}</button>`).join('')}</div>` : `<p class="mut">${t('tap_spot')}</p>`}</div>
+    <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('exp_title')}</p><span class="badge">${t('exp_total', { n: dec((Math.round(S.expected_arrivals * 10) / 10).toString()) })}</span></div><p class="mut" style="margin:2px 0 8px">${t('exp_sub')}</p>
+      <div>${S.holds.map(h => { const p = Math.round((1 - h.p_noshow) * 100); return `<div class="li"><div><span class="plate">${esc(h.plate)}</span><small>${esc(h.spot)} · ${h.minutes} ${t('min')}</small></div><div class="prob"><span class="bar"><i style="width:${p}%;background:${p >= 60 ? 'var(--ok)' : p >= 35 ? 'var(--amber)' : 'var(--bad)'}"></i></span><b>${p}%</b></div></div>`; }).join('') || `<p class="empty">${t('no_holds')}</p>`}</div></div>
     <div class="card"><p class="h3">${t('arrivals')}</p><div>${arr}</div></div>
+    <details><summary>${t('drivers_rel')}</summary><div>${S.users.map(u => `<div class="li"><div><span class="plate">${esc(u.name)}</span><small>${esc(u.plate)} · ${u.reliability.shows}✓ ${u.reliability.no_shows}✕ ${u.reliability.late}⏱</small></div><span class="badge ${u.reliability.score >= 85 ? 'ok' : u.reliability.score < 72 ? 'bad' : ''}">${u.reliability.score}%</span></div>`).join('')}</div></details>
     <details><summary>${t('tariffs')}</summary><div><div class="tariffs">${S.tariffs.map(x => `<label class="field" for="tf-${x.id}">${pad(x.start_h)}:00–${pad(x.end_h)}:00<input id="tf-${x.id}" type="number" inputmode="decimal" step="0.1" min="0" value="${x.price}"></label>`).join('')}</div><button type="button" class="btn pri full" data-act="tariffs">${t('save')}</button></div></details>
     <details><summary>${t('journal')}</summary><div>${feed(20)}</div></details>`;
 }

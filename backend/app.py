@@ -10,6 +10,7 @@ import db
 import parking
 import pricing
 import search
+import uncertainty
 from clock import SimClock
 
 STATIC = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -66,6 +67,19 @@ def state(user_id):
         "WHERE arrived_at IS NOT NULL AND arrived_at>=? ORDER BY arrived_at DESC LIMIT 15", (d0,))]
     events = [{"ts": r["ts"], "kind": r["kind"], **json.loads(r["data"])}
               for r in conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 25")]
+    # Uncertainty: reliability of each driver and no-show chance of each active booking
+    rel = {}
+    for u in conn.execute("SELECT id FROM users"):
+        hist = conn.execute("SELECT status, eta_at, arrived_at FROM bookings WHERE user_id=? AND status IN ('done','expired')",
+                            (u["id"],)).fetchall()
+        rel[u["id"]] = uncertainty.reliability(hist)
+    holds = []
+    for b in conn.execute("SELECT * FROM bookings WHERE status='hold' ORDER BY created_at"):
+        r = rel.get(b["user_id"]) or uncertainty.reliability([])
+        mins = (now - b["created_at"]) / 60
+        eta_min = (b["eta_at"] - b["created_at"]) / 60 if b["eta_at"] else None
+        holds.append({"plate": b["plate"], "spot": b["spot_id"], "minutes": int(mins),
+                      "p_show": r["p_show"], "p_noshow": uncertainty.no_show_probability(r["p_show"], mins, eta_min)})
     counts = {"free": sum(s["status"] == "free" for s in spots),
               "hold": sum(s["status"] == "hold" for s in spots),
               "parked": sum(s["status"] == "parked" for s in spots)}
@@ -73,7 +87,8 @@ def state(user_id):
             "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
             "spots": spots, "tariffs": tariffs, "my": my, "counts": counts,
             "revenue": revenue, "arrivals": arrivals, "events": events,
-            "users": [dict(r) for r in conn.execute("SELECT * FROM users")],
+            "users": [{**dict(r), "reliability": rel[r["id"]]} for r in conn.execute("SELECT * FROM users")],
+            "holds": holds, "expected_arrivals": sum(1 - h["p_noshow"] for h in holds),
             "parked_list": [dict(r) for r in conn.execute(
                 "SELECT plate, spot_id, arrived_at, created_by, guest_name FROM bookings "
                 "WHERE status='parked' ORDER BY arrived_at DESC")]}
