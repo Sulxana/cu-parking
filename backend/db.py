@@ -27,9 +27,12 @@ CREATE TABLE IF NOT EXISTS tariffs (
     id INTEGER PRIMARY KEY, start_h INTEGER, end_h INTEGER, price REAL, label TEXT);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, data TEXT);
+CREATE TABLE IF NOT EXISTS prices (      -- hourly prices chosen by ML + Optimization
+    day TEXT, hour INTEGER, base REAL, price REAL, forecast REAL, PRIMARY KEY (day, hour));
+CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 """
 
-SCHEMA_VERSION = 3   # bump when the schema changes: the demo database is rebuilt
+SCHEMA_VERSION = 4   # bump when the schema changes: the demo database is rebuilt
 
 DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
     (1, "გიორგი", "student", "AA-001-AA", 0, 20.0),
@@ -59,7 +62,8 @@ def reset(conn, now):
     """Drop everything and load the demo state: about half the lot is busy."""
     conn.executescript("DROP TABLE IF EXISTS spots; DROP TABLE IF EXISTS users;"
                        "DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS tariffs;"
-                       "DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS occupancy;")
+                       "DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS occupancy;"
+                       "DROP TABLE IF EXISTS prices; DROP TABLE IF EXISTS settings;")
     conn.executescript(SCHEMA)
     for s in build_spots():
         conn.execute("INSERT INTO spots VALUES (?,?,?,?,?)",
@@ -81,6 +85,7 @@ def reset(conn, now):
         conn.execute("INSERT INTO bookings (plate, spot_id, created_by, status, created_at,"
                      " eta_at, base_rate) VALUES (?,?,?,?,?,?,?)",
                      (plate, spot, "app", "hold", now - 300, now + 900, 0.95))
+    conn.execute("INSERT INTO settings VALUES ('dynamic', '1')")
     import data_gen
     data_gen.seed(conn, now)   # simulated history for Uncertainty and ML
     log(conn, now, "reset")

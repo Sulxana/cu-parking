@@ -31,6 +31,25 @@ def tariffs(conn):
     return [dict(r) for r in conn.execute("SELECT * FROM tariffs ORDER BY id")]
 
 
+def dynamic_on(conn):
+    r = conn.execute("SELECT v FROM settings WHERE k='dynamic'").fetchone()
+    return bool(r and r[0] == "1")
+
+
+def price_at(conn):
+    """Hourly parking price at a moment: the optimised price if dynamic pricing is on, else the table."""
+    from datetime import datetime
+    table = tariffs(conn)
+    dyn = {}
+    if dynamic_on(conn):
+        dyn = {(r["day"], r["hour"]): r["price"] for r in conn.execute("SELECT day, hour, price FROM prices")}
+
+    def at(ts):
+        d = datetime.fromtimestamp(ts)
+        return dyn.get((d.strftime("%Y-%m-%d"), d.hour), pricing.park_price(table, ts))
+    return at
+
+
 def load(conn):
     total = conn.execute("SELECT COUNT(*) FROM spots").fetchone()[0]
     busy = conn.execute("SELECT COUNT(DISTINCT spot_id) FROM bookings WHERE status IN ('hold','parked')").fetchone()[0]
@@ -78,7 +97,7 @@ def book(conn, now, user_id, spot_id, eta_min=None):
         missing = [p for p in ("type_allowed", "spot_free", "no_active_booking", "balance_ok") if not kb.holds(p)]
         raise ParkingError(WHY_CODES.get(missing[0], "not_allowed"), missing=missing, type=spot["type"])
     free = kb.holds("free_of_charge")
-    base = 0.0 if free else pricing.park_price(tariffs(conn), now) * pricing.hold_pct(load(conn))
+    base = 0.0 if free else price_at(conn)(now) * pricing.hold_pct(load(conn))
     eta_at = now + eta_min * 60 if eta_min else None
     conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at,"
                  " eta_at, base_rate, free) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -136,7 +155,7 @@ def gate_exit(conn, now, plate):
     b = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone()
     if not b:
         return {"open": False, "reason": "not_inside", "plate": plate}
-    park = 0.0 if b["free"] else pricing.park_cost(tariffs(conn), b["arrived_at"], now)
+    park = 0.0 if b["free"] else pricing.park_cost(price_at(conn), b["arrived_at"], now)
     conn.execute("UPDATE bookings SET status='done', left_at=?, park_cost=? WHERE id=?", (now, park, b["id"]))
     total = (b["hold_cost"] or 0) + park
     pays_at_booth = b["user_id"] is None

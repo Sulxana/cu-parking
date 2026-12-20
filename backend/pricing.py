@@ -47,10 +47,10 @@ def hold_cost(base_rate, minutes):
     return sum(base_rate / 60 * hold_mult(m) for m in range(minutes))
 
 
-def park_cost(tariffs, start_ts, end_ts):
-    """Per-minute parking cost, each minute at the price of its hour."""
+def park_cost(price_at, start_ts, end_ts):
+    """Per-minute parking cost; price_at(ts) gives the hourly price of each minute."""
     total, t = 0.0, start_ts
     while t + 60 <= end_ts:
-        total += park_price(tariffs, t) / 60
+        total += price_at(t) / 60
         t += 60
     return total

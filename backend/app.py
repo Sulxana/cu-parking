@@ -9,6 +9,8 @@ from flask import Flask, jsonify, request, send_from_directory
 import db
 import parking
 import pricing
+import ml
+import optimize
 import search
 import uncertainty
 from clock import SimClock
@@ -19,6 +21,31 @@ clock = SimClock()
 conn = db.connect()
 lock = threading.Lock()
 db.init(conn, clock.now())
+forecaster = ml.Forecaster()
+opt_report = {}
+
+
+def recompute():
+    """ML + Optimization: forecast today and tomorrow, then choose hourly prices (the "nightly" job)."""
+    global opt_report
+    from datetime import timedelta
+    forecaster.fit([dict(r) for r in conn.execute("SELECT * FROM occupancy")])
+    table = parking.tariffs(conn)
+    today = datetime.fromtimestamp(clock.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+    conn.execute("DELETE FROM prices")
+    for day in (today, today + timedelta(days=1)):
+        fc = forecaster.day(day)
+        base = [pricing.park_price(table, day.replace(hour=f["hour"]).timestamp()) for f in fc]
+        prices, report = optimize.optimise([f["busy"] for f in fc], base)
+        for f, b, p in zip(fc, base, prices):
+            conn.execute("INSERT INTO prices VALUES (?,?,?,?,?)", (day.strftime("%Y-%m-%d"), f["hour"], b, p, f["busy"]))
+        if day != today:
+            opt_report = {**report, "day": day.strftime("%Y-%m-%d"), "mae": round(forecaster.mae, 2),
+                          "trained_on": forecaster.n, "k": ml.K}
+    conn.commit()
+
+
+recompute()
 
 
 def body():
@@ -34,7 +61,8 @@ def state(user_id):
     parking.expire_holds(conn, now)
     tariffs = parking.tariffs(conn)
     load = parking.load(conn)
-    price = pricing.park_price(tariffs, now)
+    price_at = parking.price_at(conn)
+    price = price_at(now)
     active = {r["spot_id"]: dict(r) for r in conn.execute(
         "SELECT * FROM bookings WHERE status IN ('hold','parked')")}
     spots = []
@@ -57,7 +85,7 @@ def state(user_id):
                 my["mult"] = pricing.hold_mult(int(mins))
             elif r["status"] == "parked":
                 my["live_minutes"] = int((now - r["arrived_at"]) / 60)
-                my["live_cost"] = pricing.park_cost(tariffs, r["arrived_at"], now)
+                my["live_cost"] = 0.0 if r["free"] else pricing.park_cost(price_at, r["arrived_at"], now)
                 my["price_now"] = price
     d0 = day_start(now)
     revenue = conn.execute("SELECT COALESCE(SUM(hold_cost+park_cost),0) FROM bookings "
@@ -80,6 +108,17 @@ def state(user_id):
         eta_min = (b["eta_at"] - b["created_at"]) / 60 if b["eta_at"] else None
         holds.append({"plate": b["plate"], "spot": b["spot_id"], "minutes": int(mins),
                       "p_show": r["p_show"], "p_noshow": uncertainty.no_show_probability(r["p_show"], mins, eta_min)})
+    # ML + Optimization: today's and tomorrow's hourly prices, and a hint about a cheaper hour soon
+    today_key = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    price_rows = [dict(r) for r in conn.execute("SELECT * FROM prices ORDER BY day, hour")]
+    hint = None
+    for k in range(1, 4):
+        t = now + k * 3600
+        hour_start = datetime.fromtimestamp(t).replace(minute=0, second=0, microsecond=0)
+        p = price_at(hour_start.timestamp())
+        if p <= price - 0.2:
+            hint = {"at": hour_start.timestamp(), "price": p}
+            break
     counts = {"free": sum(s["status"] == "free" for s in spots),
               "hold": sum(s["status"] == "hold" for s in spots),
               "parked": sum(s["status"] == "parked" for s in spots)}
@@ -89,6 +128,9 @@ def state(user_id):
             "revenue": revenue, "arrivals": arrivals, "events": events,
             "users": [{**dict(r), "reliability": rel[r["id"]]} for r in conn.execute("SELECT * FROM users")],
             "holds": holds, "expected_arrivals": sum(1 - h["p_noshow"] for h in holds),
+            "dynamic": parking.dynamic_on(conn), "hint": hint, "opt": opt_report,
+            "prices_today": [r for r in price_rows if r["day"] == today_key],
+            "prices_tomorrow": [r for r in price_rows if r["day"] != today_key],
             "parked_list": [dict(r) for r in conn.execute(
                 "SELECT plate, spot_id, arrived_at, created_by, guest_name FROM bookings "
                 "WHERE status='parked' ORDER BY arrived_at DESC")]}
@@ -210,6 +252,24 @@ def api_reset():
     with lock:
         clock.reset()
         db.reset(conn, clock.now())
+        recompute()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/recompute")
+def api_recompute():
+    with lock:
+        recompute()
+        db.log(conn, clock.now(), "recompute", mae=opt_report.get("mae"))
+        conn.commit()
+    return jsonify({"ok": True, "opt": opt_report})
+
+
+@app.post("/api/admin/dynamic")
+def api_dynamic():
+    with lock:
+        conn.execute("INSERT OR REPLACE INTO settings VALUES ('dynamic', ?)", ("1" if body().get("on") else "0",))
+        conn.commit()
     return jsonify({"ok": True})
 
 

@@ -270,3 +270,19 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .prob .bar{width:72px;height:8px;border-radius:4px;background:var(--soft);overflow:hidden}
 .prob i{display:block;height:100%;border-radius:4px;transition:width .6s var(--ease)}
 .prob b{min-width:38px;text-align:right;font-variant-numeric:tabular-nums;font-size:14px}
+
+/* ---------- forecast + optimised prices ---------- */
+.fc{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(26px,1fr);gap:6px;align-items:end;padding-bottom:2px}
+.fc-col{display:grid;gap:4px;justify-items:center}
+.fc-col span{font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+.fc-p{font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink2)}
+.fc-p.up{color:var(--bad)}.fc-p.down{color:var(--ok)}
+.fc-bar{position:relative;width:100%;max-width:22px;height:110px;border-radius:6px;background:var(--soft);overflow:hidden}
+.fc-bar i{position:absolute;left:0;right:0;bottom:0;border-radius:6px}
+.fc-before{background:color-mix(in srgb,var(--ink) 16%,transparent)}
+.fc-after{background:var(--acc);opacity:.85;left:30%!important;right:30%!important}
+.tgl{display:inline-flex;align-items:center;gap:8px;min-height:40px;border:0;background:none;font-weight:600;font-size:13px;color:var(--ink2);cursor:pointer}
+.tgl span{width:38px;height:22px;border-radius:11px;background:var(--line);position:relative;transition:background .2s}
+.tgl span::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:var(--sh-1);transition:transform .2s var(--ease)}
+.tgl.on span{background:var(--acc)}.tgl.on span::after{transform:translateX(16px)}
+.tgl:focus-visible{outline:3px solid var(--acc);outline-offset:2px;border-radius:8px}

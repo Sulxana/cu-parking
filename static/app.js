@@ -339,7 +339,7 @@ function driverView() {
     <p class="mut center mt8">${t('or_tap')}</p>
     <div class="between mt16" style="align-items:center"><p class="h3" style="margin:0">${t('zones')}</p><span class="mut" data-k="free">${t('free_n', { n: freeMine })}</span></div>
     <div class="zones mt8" data-k="zones">${zones}</div>
-    <p class="mut mt12" data-k="prices">${t('park_rate', { p: money(S.park_price) })} · ${t('hold_rate', { p: money(S.hold_rate) })}</p>
+    <div class="chips mt12" data-k="prices"><span class="chip">${t('park_rate', { p: money(S.park_price) })}</span>${S.hint ? `<span class="chip acc">↓ ${t('hint_cheaper', { t: hm(S.hint.at), p: money(S.hint.price) })}</span>` : ''}<span class="chip">${t('hold_rate', { p: money(S.hold_rate) })}</span></div>
     <div class="between mt12" style="align-items:center"><div class="row" style="display:flex;gap:6px;flex-wrap:wrap"><span class="chip" data-k="bal">${t('balance')} <b>${money(me.balance)}</b></span><span class="chip">${t('reliab')} <b>${me.reliability.score}%</b></span></div><button type="button" class="btn sm ghost" data-act="topup">${t('topup')} <span class="tag">${t('demo')}</span></button></div></div>`];
 }
 function feed(n = 12) {
@@ -368,6 +368,20 @@ function guardView() {
     <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('inside')}</p><span class="badge">${S.parked_list.length}</span></div><div>${inside}</div></div>
     <details><summary>${t('journal')}</summary><div>${feed()}</div></details>`;
 }
+function forecastCard() {
+  const rows = S.prices_tomorrow || [], o = S.opt || {};
+  if (!rows.length) return '';
+  const maxP = 3, bars = rows.map((r, i) => {
+    const load = Math.min(1, r.forecast / 40), after = (o.load_after || [])[i] ?? load;
+    return `<div class="fc-col" title="${pad(r.hour)}:00"><b class="fc-p ${r.price > r.base ? 'up' : r.price < r.base ? 'down' : ''}">${dec(r.price.toFixed(1))}</b><div class="fc-bar"><i class="fc-before" style="height:${load * 100}%"></i><i class="fc-after" style="height:${after * 100}%"></i></div><span>${r.hour}</span></div>`;
+  }).join('');
+  return `<div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('fc_title')}</p>
+      <button type="button" class="tgl ${S.dynamic ? 'on' : ''}" data-act="dyn" aria-pressed="${S.dynamic}"><span></span>${t('dyn_on')}</button></div>
+    <p class="mut" style="margin:4px 0 12px">${t('fc_sub')}</p>
+    <div class="fc scroll">${bars}</div>
+    <div class="row mt8" style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mut)"><span><i class="dot" style="background:color-mix(in srgb,var(--ink) 16%,transparent)"></i> ${t('fc_load')} (${t('base_price')})</span><span><i class="dot" style="background:var(--acc)"></i> ${t('fc_load')} (AI)</span><span>₾ ${t('fc_price')}</span></div>
+    <div class="between mt12" style="align-items:center"><p class="mut" style="font-size:13px">${t('fc_mae', { m: dec(String(o.mae)), k: o.k, n: o.trained_on })}</p><button type="button" class="btn sm ghost" data-act="recompute">${t('recompute')}</button></div></div>`;
+}
 function adminView() {
   const s = sel && S.spots.find(x => x.id === sel);
   const arr = S.arrivals.map(a => `<div class="li"><div><span class="plate">${esc(a.plate)}</span><small>${esc(a.spot_id)} · ${hm(a.arrived_at)}</small></div>${a.created_by === 'guard' ? `<span class="badge">${t('guest')}</span>` : diffBadge(a.eta_at, a.arrived_at)}</div>`).join('') || `<p class="empty">${t('no_arrivals')}</p>`;
@@ -380,6 +394,7 @@ function adminView() {
       <div class="seg3">${[1, 10, 60].map(v => `<button type="button" class="${S.speed === v ? 'on' : ''}" data-speed="${v}">×${v}</button>`).join('')}</div>
       <div class="grid2"><button type="button" class="btn sm" data-act="jump">+15 ${t('min')}</button><button type="button" class="btn sm ghost" data-act="reset">${t('restart')}</button></div></div>
     <div class="card"><p class="h3">${t('spot_type')}${s ? ' · <span style="color:var(--acc)">' + s.id + '</span>' : ''}</p>${s ? `<div class="opts four">${['regular', 'vip', 'staff', 'disabled'].map(v => `<button type="button" class="opt ${s.type === v ? 'on' : ''}" data-type="${v}">${t('t_' + v)}</button>`).join('')}</div>` : `<p class="mut">${t('tap_spot')}</p>`}</div>
+    ${forecastCard()}
     <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('exp_title')}</p><span class="badge">${t('exp_total', { n: dec((Math.round(S.expected_arrivals * 10) / 10).toString()) })}</span></div><p class="mut" style="margin:2px 0 8px">${t('exp_sub')}</p>
       <div>${S.holds.map(h => { const p = Math.round((1 - h.p_noshow) * 100); return `<div class="li"><div><span class="plate">${esc(h.plate)}</span><small>${esc(h.spot)} · ${h.minutes} ${t('min')}</small></div><div class="prob"><span class="bar"><i style="width:${p}%;background:${p >= 60 ? 'var(--ok)' : p >= 35 ? 'var(--amber)' : 'var(--bad)'}"></i></span><b>${p}%</b></div></div>`; }).join('') || `<p class="empty">${t('no_holds')}</p>`}</div></div>
     <div class="card"><p class="h3">${t('arrivals')}</p><div>${arr}</div></div>
@@ -500,6 +515,8 @@ $('panel').addEventListener('click', async e => {
     if (j.ok) gateResult = { kind: 'enter', ...j.result };
   }
   else if (a === 'topup') { await api('/api/topup', { user_id: userId, amount: 10 }); }
+  else if (a === 'dyn') { await api('/api/admin/dynamic', { on: !S.dynamic }); }
+  else if (a === 'recompute') { const j = await api('/api/admin/recompute'); if (j.ok) toast(t('ev_recompute')); }
   else if (b.dataset.exit) { const j = await api('/api/gate/exit', { plate: b.dataset.exit }); if (j.ok) gateResult = { kind: 'exit', ...j.result }; }
   else if (a === 'register') {
     const plate = $('r-plate').value.trim(); if (!plate) { $('r-plate').focus(); return; }
