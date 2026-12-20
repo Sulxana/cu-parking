@@ -318,8 +318,8 @@ function driverView() {
   if (my && my.status === 'parked') {
     return ['parked' + my.id, `<div class="card"><p class="eyebrow">${t('parked_title')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b></p>
       <div class="between mt8"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${money(my.live_cost + (my.hold_cost || 0))}</p></div>
-      <p class="mut" style="margin:10px 0 16px" data-k="rate">${t('now_rate', { p: money(my.price_now) })}</p>
-      <button type="button" class="btn pri full" data-act="leave">${t('leave')} <span class="tag">${t('demo')}</span></button></div>`];
+      <p class="mut" style="margin:10px 0 0" data-k="rate">${t('now_rate', { p: money(my.price_now) })}</p>
+      <p class="mut" style="margin:6px 0 0">${t('exit_at_gate')}</p></div>`];
   }
   if (sel) {
     const s = S.spots.find(x => x.id === sel);
@@ -557,7 +557,6 @@ $('panel').addEventListener('click', async e => {
   if (a === 'book') { const j = await api('/api/book', { user_id: userId, spot_id: sel, eta }); if (j.ok) { sel = null; eta = null; best = null; drawRoute(); } }
   else if (a === 'cancel') await api('/api/cancel', { user_id: userId });
   else if (a === 'gate') await api('/api/gate/enter', { plate: me.plate });
-  else if (a === 'leave') await api('/api/gate/exit', { plate: me.plate });
   else if (a === 'ack') { seenReceipt = +b.dataset.bid; store.set('cu-receipt', seenReceipt); }
   else if (a === 'enter' || a === 'exit') {
     const plate = $('g-plate').value.trim(); if (!plate) { $('g-plate').focus(); return; }
