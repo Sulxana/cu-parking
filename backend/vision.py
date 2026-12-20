@@ -66,12 +66,14 @@ def build_model(n_classes):
 
 
 def load_dataset(folder=PHOTOS):
+    exts = (".jpg", ".jpeg", ".png", ".webp", ".heic")
     labels = sorted(d for d in os.listdir(folder)
-                    if os.path.isdir(os.path.join(folder, d)) and not d.startswith("."))
+                    if os.path.isdir(os.path.join(folder, d)) and not d.startswith(".")
+                    and any(n.lower().endswith(exts) for n in os.listdir(os.path.join(folder, d))))
     X, y = [], []
     for i, label in enumerate(labels):
         for name in os.listdir(os.path.join(folder, label)):
-            if name.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".heic")):
+            if name.lower().endswith(exts):
                 try:
                     X.append(load_image(os.path.join(folder, label, name)))
                     y.append(i)
