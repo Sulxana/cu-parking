@@ -257,3 +257,10 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 #route .route{fill:none;stroke:var(--acc);stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:7 7;animation:march 1s linear infinite}
 #route .route-end{fill:var(--acc);stroke:var(--card);stroke-width:2}
 @keyframes march{to{stroke-dashoffset:-14}}
+
+/* ---------- knowledge explanations, camera confirmation ---------- */
+.why{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--mut)}
+.wchip{border-radius:999px;padding:4px 10px;font-weight:600;font-size:12.5px;background:var(--soft);color:var(--ink2)}
+.wchip.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.wchip.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,transparent)}
+.confirm{display:grid;gap:8px;border:1.5px solid var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent);border-radius:var(--r);padding:14px;animation:enter .3s var(--ease) both}

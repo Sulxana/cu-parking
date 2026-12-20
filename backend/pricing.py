@@ -14,13 +14,14 @@ from datetime import datetime
 
 MAX_HOLD_MIN = 60
 FREE_CANCEL_MIN = 2
-NIGHT_PRICE = 0.5  # GEL/hour outside the tariff table (lot closed)
+NIGHT_PRICE = 0.5  # fallback; the night row 22:00-08:00 in the tariff table is a fixed 0.50 GEL/hour
 
 
 def park_price(tariffs, ts):
     hour = datetime.fromtimestamp(ts).hour
     for t in tariffs:
-        if t["start_h"] <= hour < t["end_h"]:
+        s, e = t["start_h"], t["end_h"]
+        if (s <= hour < e) if s < e else (hour >= s or hour < e):   # the night row wraps past midnight
             return t["price"]
     return NIGHT_PRICE
 

@@ -300,7 +300,7 @@ function driverView() {
       <div class="sum"><span>${t('hold_part')}</span><b>${money(my.hold_cost)}</b></div>
       ${my.status === 'done' ? `<div class="sum"><span>${t('park_part')}</span><b>${money(my.park_cost)}</b></div>` : ''}
       <div class="sum tot"><span>${t('total')}</span><span>${money((my.hold_cost || 0) + (my.park_cost || 0))}</span></div>
-      <p class="mut center" style="margin:2px 0 14px">${t('paid_sim')}</p>
+      <p class="mut center" style="margin:2px 0 14px">${my.free ? t('free_vip') : t('paid_balance')} · ${t('paid_sim')}</p>
       <button type="button" class="btn pri full" data-act="ack" data-bid="${my.id}">${t('ok')}</button></div>`];
   }
   if (my && my.status === 'hold') {
@@ -339,7 +339,8 @@ function driverView() {
     <p class="mut center mt8">${t('or_tap')}</p>
     <div class="between mt16" style="align-items:center"><p class="h3" style="margin:0">${t('zones')}</p><span class="mut" data-k="free">${t('free_n', { n: freeMine })}</span></div>
     <div class="zones mt8" data-k="zones">${zones}</div>
-    <p class="mut mt12" data-k="prices">${t('park_rate', { p: money(S.park_price) })} · ${t('hold_rate', { p: money(S.hold_rate) })}</p></div>`];
+    <p class="mut mt12" data-k="prices">${t('park_rate', { p: money(S.park_price) })} · ${t('hold_rate', { p: money(S.hold_rate) })}</p>
+    <div class="between mt12" style="align-items:center"><span class="chip" data-k="bal">${t('balance')} <b>${money(me.balance)}</b></span><button type="button" class="btn sm ghost" data-act="topup">${t('topup')} <span class="tag">${t('demo')}</span></button></div></div>`];
 }
 function feed(n = 12) {
   return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost) })}</li>`).join('')}</ul>`;
@@ -347,14 +348,19 @@ function feed(n = 12) {
 function guardView() {
   const r = gateResult;
   let banner = '';
-  if (r && r.kind === 'enter') banner = r.open ? `<div class="banner ok">✓ ${t('r_open', { spot: r.spot })}</div>` : `<div class="banner bad">✕ ${t(r.reason === 'already_inside' ? 'r_already' : 'r_nobook', { spot: r.spot })}</div>`;
-  if (r && r.kind === 'exit') banner = r.open ? `<div class="banner ok">✓ ${t('r_exit', { total: money(r.total) })}</div>` : `<div class="banner bad">✕ ${t('r_notin')}</div>`;
+  const why = r && r.why ? `<div class="why"><span>${t('why')}:</span>${r.why.map(k => `<span class="wchip ${r.open ? 'ok' : 'bad'}">${r.open ? '✓' : '✕'} ${t('kb_' + k)}</span>`).join('')}</div>` : '';
+  if (r && r.kind === 'enter') {
+    if (r.open) banner = `<div class="banner ok">✓ ${t('r_open', { spot: r.spot })}</div>${why}`;
+    else if (r.reason === 'confirm') banner = `<div class="confirm"><p class="h3" style="margin:0">${t('confirm_title', { c: Math.round(r.confidence * 100) })}</p><p class="mut">${esc(r.plate)} · ${t('r_confirm')} · ${esc(r.spot)}</p><button type="button" class="btn acc full" data-act="confirm">${t('confirm_btn')}</button></div>${why}`;
+    else banner = `<div class="banner bad">✕ ${t(r.reason === 'already_inside' ? 'r_already' : 'r_nobook', { spot: r.spot })}</div>${why}`;
+  }
+  if (r && r.kind === 'exit') banner = r.open ? `<div class="banner ok">✓ ${t('r_exit', { total: money(r.total) })}${r.booth ? ' · ' + t('paid_booth') : ''}</div>` : `<div class="banner bad">✕ ${t('r_notin')}</div>`;
   const free = S.spots.filter(s => s.status === 'free' && (s.type === 'regular' || s.type === 'vip'));
   const inside = S.parked_list.map(p => `<div class="li"><div><span class="plate">${esc(p.plate)}</span><small>${esc(p.spot_id)} · ${hm(p.arrived_at)}${p.created_by === 'guard' ? ' · ' + t('guest') : ''}</small></div><button type="button" class="li-btn" data-exit="${esc(p.plate)}">${t('exit')}</button></div>`).join('') || `<p class="empty">${t('no_cars')}</p>`;
   return `<div class="card stack"><p class="h3" style="margin:0">${t('gate')}</p>
       <input id="g-plate" class="plate-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AA-001-AA" aria-label="${t('plate')}">
       <div class="grid2"><button type="button" class="btn pri" data-act="enter">${t('enter')}</button><button type="button" class="btn ghost" data-act="exit">${t('exit')}</button></div>${banner}</div>
-    <details id="guest" ${guestOpen ? 'open' : ''}><summary>${t('add_guest')}</summary><div class="stack">
+    <details id="guest" ${guestOpen ? 'open' : ''}><summary>${t('add_guest')}</summary><div class="stack"><p class="mut" style="margin-top:-6px">${t('guest_or_driver')}</p>
       <label class="field" for="r-plate">${t('plate')}<input id="r-plate" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
       <label class="field" for="r-name">${t('guest_name')}<input id="r-name" autocomplete="off"></label>
       <label class="field" for="r-spot">${t('spot')}<select id="r-spot"><option value="">${t('auto_spot')}</option>${free.map(s => `<option value="${s.id}">${s.id}${s.type === 'vip' ? ' · VIP' : ''}</option>`).join('')}</select></label>
@@ -486,6 +492,11 @@ $('panel').addEventListener('click', async e => {
       if (a === 'enter' && !j.result.open && j.result.reason === 'no_booking') { guestOpen = true; render(true); $('r-plate').value = plate.toUpperCase(); $('r-name').focus(); return; }
     }
   }
+  else if (a === 'confirm' && gateResult) {
+    const j = await api('/api/gate/enter', { plate: gateResult.plate, confidence: gateResult.confidence, confirmed: true });
+    if (j.ok) gateResult = { kind: 'enter', ...j.result };
+  }
+  else if (a === 'topup') { await api('/api/topup', { user_id: userId, amount: 10 }); }
   else if (b.dataset.exit) { const j = await api('/api/gate/exit', { plate: b.dataset.exit }); if (j.ok) gateResult = { kind: 'exit', ...j.result }; }
   else if (a === 'register') {
     const plate = $('r-plate').value.trim(); if (!plate) { $('r-plate').focus(); return; }

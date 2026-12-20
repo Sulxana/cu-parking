@@ -12,7 +12,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS spots (
     id TEXT PRIMARY KEY, zone TEXT, kind TEXT, type TEXT, pts TEXT);
 CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY, name TEXT, role TEXT, plate TEXT UNIQUE, disabled INTEGER DEFAULT 0);
+    id INTEGER PRIMARY KEY, name TEXT, role TEXT, plate TEXT UNIQUE, disabled INTEGER DEFAULT 0,
+    balance REAL DEFAULT 20);
 CREATE TABLE IF NOT EXISTS bookings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER, plate TEXT, spot_id TEXT,
@@ -21,22 +22,26 @@ CREATE TABLE IF NOT EXISTS bookings (
     created_at REAL, eta_at REAL, base_rate REAL,
     arrived_at REAL, left_at REAL,
     hold_cost REAL DEFAULT 0, park_cost REAL DEFAULT 0,
-    guest_name TEXT);
+    guest_name TEXT, free INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS tariffs (
     id INTEGER PRIMARY KEY, start_h INTEGER, end_h INTEGER, price REAL, label TEXT);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, data TEXT);
 """
 
-DEMO_USERS = [  # fictional demo drivers; plates match the toy cars
-    (1, "გიორგი", "student", "AA-001-AA", 0),
-    (2, "ნინო", "student", "BB-002-BB", 0),
-    (3, "დავითი", "staff", "CC-003-CC", 0),
-    (4, "ანა", "student", "DD-004-DD", 1),
-    (5, "რექტორატი", "vip", "VV-100-VV", 0),
+SCHEMA_VERSION = 2   # bump when the schema changes: the demo database is rebuilt
+
+DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
+    (1, "გიორგი", "student", "AA-001-AA", 0, 20.0),
+    (2, "ნინო", "student", "BB-002-BB", 0, 20.0),
+    (3, "დავითი", "staff", "CC-003-CC", 0, 20.0),
+    (4, "ანა", "student", "DD-004-DD", 1, 20.0),
+    (5, "რექტორატი", "vip", "VV-100-VV", 0, 0.0),
+    (6, "ლუკა", "student", "LL-006-LL", 0, 1.0),
 ]
 TARIFFS = [(1, 8, 10, 1.5, "morning"), (2, 10, 14, 2.0, "peak"),
-           (3, 14, 17, 1.5, "afternoon"), (4, 17, 22, 1.0, "evening")]
+           (3, 14, 17, 1.5, "afternoon"), (4, 17, 22, 1.0, "evening"),
+           (5, 22, 8, 0.5, "night")]
 
 
 def connect():
@@ -59,7 +64,7 @@ def reset(conn, now):
     for s in build_spots():
         conn.execute("INSERT INTO spots VALUES (?,?,?,?,?)",
                      (s["id"], s["zone"], s["kind"], s["type"], json.dumps(s["pts"])))
-    conn.executemany("INSERT INTO users VALUES (?,?,?,?,?)", DEMO_USERS)
+    conn.executemany("INSERT INTO users VALUES (?,?,?,?,?,?)", DEMO_USERS)
     conn.executemany("INSERT INTO tariffs VALUES (?,?,?,?,?)", TARIFFS)
 
     rnd = random.Random(7)
@@ -77,11 +82,10 @@ def reset(conn, now):
                      " eta_at, base_rate) VALUES (?,?,?,?,?,?,?)",
                      (plate, spot, "app", "hold", now - 300, now + 900, 0.95))
     log(conn, now, "reset")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
 
 
 def init(conn, now):
-    exists = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='spots'").fetchone()
-    if not exists:
+    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         reset(conn, now)

@@ -130,7 +130,20 @@ def api_cancel():
 
 @app.post("/api/gate/enter")
 def api_enter():
-    return run(parking.gate_enter, body()["plate"])
+    b = body()
+    conf = b.get("confidence")
+    return run(parking.gate_enter, b["plate"], None if conf is None else float(conf), bool(b.get("confirmed")))
+
+
+@app.post("/api/topup")
+def api_topup():
+    """Simulated payment: add money to a demo driver's virtual balance."""
+    b = body()
+    with lock:
+        conn.execute("UPDATE users SET balance = balance + ? WHERE id=?", (float(b.get("amount", 10)), int(b["user_id"])))
+        db.log(conn, clock.now(), "topup", user=int(b["user_id"]), amount=float(b.get("amount", 10)))
+        conn.commit()
+    return jsonify({"ok": True})
 
 
 @app.post("/api/gate/exit")
