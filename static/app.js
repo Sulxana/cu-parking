@@ -311,8 +311,8 @@ function driverView() {
     return ['hold' + my.id, `<div class="card"><div class="between" style="align-items:center"><p class="eyebrow" style="margin:0">${t('holding')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b></p><span class="chip acc" data-k="mult">×${dec(my.mult)}</span></div>
       <div class="between mt12"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${money(my.live_cost)}</p></div>
       ${progress(my.live_minutes)}
-      <p class="mut" style="margin:8px 0 16px">${t('expires', { t: hm(my.created_at + 3600) })}${my.eta_at ? ' · ' + t('eta_at', { t: hm(my.eta_at) }) : ''}</p>
-      <button type="button" class="btn acc full" data-act="gate">${t('at_gate')} <span class="tag">${t('demo')}</span></button>
+      <p class="mut" style="margin:8px 0 6px">${t('expires', { t: hm(my.created_at + 3600) })}${my.eta_at ? ' · ' + t('eta_at', { t: hm(my.eta_at) }) : ''}</p>
+      <p class="mut" style="margin:0 0 12px">${t('enter_at_gate')}</p>
       <button type="button" class="btn text full" data-act="cancel">${t('cancel')}</button></div>`];
   }
   if (my && my.status === 'parked') {
@@ -556,7 +556,6 @@ $('panel').addEventListener('click', async e => {
   haptic();
   if (a === 'book') { const j = await api('/api/book', { user_id: userId, spot_id: sel, eta }); if (j.ok) { sel = null; eta = null; best = null; drawRoute(); } }
   else if (a === 'cancel') await api('/api/cancel', { user_id: userId });
-  else if (a === 'gate') await api('/api/gate/enter', { plate: me.plate });
   else if (a === 'ack') { seenReceipt = +b.dataset.bid; store.set('cu-receipt', seenReceipt); }
   else if (a === 'enter' || a === 'exit') {
     const plate = $('g-plate').value.trim(); if (!plate) { $('g-plate').focus(); return; }
