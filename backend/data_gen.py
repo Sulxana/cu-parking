@@ -27,11 +27,11 @@ def seed_driver_history(conn, now, rnd):
                 left = arrive + rnd.randint(40, 200) * 60
                 conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, eta_at,"
                              " base_rate, arrived_at, left_at, hold_cost, park_cost) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                             (uid, plate, "B1", "app", "done", created, eta, .9, arrive, left, .3, 2.5))
+                             (uid, plate, "B1", "history", "done", created, eta, .9, arrive, left, .3, 2.5))
             else:
                 conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, eta_at,"
                              " base_rate, left_at, hold_cost) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                             (uid, plate, "B1", "app", "expired", created, eta, .9, created + 3600, 1.3))
+                             (uid, plate, "B1", "history", "expired", created, eta, .9, created + 3600, 1.3))
 
 
 def demand(weekday, hour, exam, rain, rnd):

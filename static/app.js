@@ -11,6 +11,7 @@ let userId = +store.get('cu-user', '1');
 let seenReceipt = +store.get('cu-receipt', '0');
 let S = null, sel = null, eta = null, gateResult = null, guestOpen = false;
 let best = null;   // ranked best spots from the Search module (A*)
+let chat = null;   // last NLP answer
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const haptic = () => { try { if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(8) } catch (e) {} };
 
@@ -337,10 +338,27 @@ function driverView() {
   return ['pick', `<div class="card">
     <button type="button" class="btn acc full big" data-act="best" ${freeMine ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z" fill="currentColor"/></svg>${t('best_btn')}</button>
     <p class="mut center mt8">${t('or_tap')}</p>
+    <form class="ask mt12" id="askForm"><input id="ask" autocomplete="off" enterkeyhint="send" placeholder="${t('ask_ph')}" aria-label="${t('ask_ph')}"><button type="submit" class="ask-go" aria-label="${t('send')}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l15-7-5 15-3-6z" fill="currentColor"/></svg></button></form>
+    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${esc(chatText(chat))}<small>${t('nlp_intent', { i: t('i_' + chat.intent), c: Math.round(chat.confidence * 100) })}</small></div>` : ''}</div>
     <div class="between mt16" style="align-items:center"><p class="h3" style="margin:0">${t('zones')}</p><span class="mut" data-k="free">${t('free_n', { n: freeMine })}</span></div>
     <div class="zones mt8" data-k="zones">${zones}</div>
     <div class="chips mt12" data-k="prices"><span class="chip">${t('park_rate', { p: money(S.park_price) })}</span>${S.hint ? `<span class="chip acc">↓ ${t('hint_cheaper', { t: hm(S.hint.at), p: money(S.hint.price) })}</span>` : ''}<span class="chip">${t('hold_rate', { p: money(S.hold_rate) })}</span></div>
     <div class="between mt12" style="align-items:center"><div class="row" style="display:flex;gap:6px;flex-wrap:wrap"><span class="chip" data-k="bal">${t('balance')} <b>${money(me.balance)}</b></span><span class="chip">${t('reliab')} <b>${me.reliability.score}%</b></span></div><button type="button" class="btn sm ghost" data-act="topup">${t('topup')} <span class="tag">${t('demo')}</span></button></div></div>`];
+}
+function chatText(r) {
+  const p = r.params || {};
+  if (r.reply === 'nlp_booked' && p.eta) return t('nlp_booked_eta', p);
+  if (r.reply === 'nlp_price') return t('nlp_price', { p: money(p.p) });
+  return I18N[lang][r.reply] ? t(r.reply, p) : t('e_generic');
+}
+async function ask(text) {
+  if (!text.trim()) return;
+  haptic();
+  const r = await (await fetch('/api/nlp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: userId, text }) })).json();
+  chat = r;
+  if (r.reply === 'nlp_booked' || r.reply === 'nlp_cancelled') toast(chatText(r));
+  const i = $('ask'); if (i) i.value = '';
+  await refresh(); render(true);
 }
 function feed(n = 12) {
   return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost) })}</li>`).join('')}</ul>`;
@@ -487,6 +505,7 @@ $('themeSeg').onclick = e => { const b = e.target.closest('button'); if (!b) ret
 $('user').onchange = e => { userId = +e.target.value; store.set('cu-user', userId); sel = null; firstLoad = true; refresh(); };
 
 /* panel actions */
+$('panel').addEventListener('submit', e => { if (e.target.id === 'askForm') { e.preventDefault(); ask($('ask').value); } });
 $('panel').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   const me = S.users.find(u => u.id === userId);

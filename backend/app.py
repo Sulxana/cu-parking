@@ -10,6 +10,7 @@ import db
 import parking
 import pricing
 import ml
+import nlp
 import optimize
 import search
 import uncertainty
@@ -22,6 +23,7 @@ conn = db.connect()
 lock = threading.Lock()
 db.init(conn, clock.now())
 forecaster = ml.Forecaster()
+parser = nlp.Parser()
 opt_report = {}
 
 
@@ -75,7 +77,8 @@ def state(user_id):
                       "plate": b["plate"] if b else None})
     my = None
     if user_id:
-        r = conn.execute("SELECT * FROM bookings WHERE user_id=? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+        r = conn.execute("SELECT * FROM bookings WHERE user_id=? AND created_by != 'history' ORDER BY id DESC LIMIT 1",
+                         (user_id,)).fetchone()
         if r:
             my = dict(r)
             if r["status"] == "hold":
@@ -172,6 +175,61 @@ def api_best():
                         or (s["type"] == "staff" and user["role"] == "staff"))
         ranked = search.best_spots(spots, free, lambda s: user is None or parking.can_use(user, s), preferred=preferred)
     return jsonify({"ok": bool(ranked), "best": ranked})
+
+
+@app.post("/api/nlp")
+def api_nlp():
+    """NLP: understand a typed request and act on it."""
+    b = body()
+    text, uid = (b.get("text") or "").strip()[:200], int(b["user_id"])
+    with lock:
+        now = clock.now()
+        intent, conf, top = parser.intent(text)
+        slots = parser.slots(text, now)
+        out = {"intent": intent, "confidence": round(conf, 2), "top": top, "slots": slots, "ok": True}
+        user = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        mine = conn.execute("SELECT * FROM bookings WHERE user_id=? AND status IN ('hold','parked')", (uid,)).fetchone()
+        try:
+            if conf < 0.7 or not text:
+                out.update(reply="nlp_unknown")
+            elif intent == "book":
+                eta = slots.get("eta")
+                if eta is not None and eta > 60:
+                    out.update(reply="nlp_too_far", params={"max": 60})
+                else:
+                    spot = slots.get("spot")
+                    if not spot:
+                        rows = conn.execute("SELECT * FROM spots").fetchall()
+                        spots = [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
+                                  "pts": json.loads(r["pts"])} for r in rows]
+                        busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
+                        zone = slots.get("zone")
+                        ranked = search.best_spots(spots, {s["id"] for s in spots} - busy,
+                                                   lambda s: parking.can_use(user, s) and (not zone or s["zone"] == zone), limit=1)
+                        if not ranked:
+                            raise parking.ParkingError("lot_full")
+                        spot = ranked[0]["spot"]
+                    parking.book(conn, now, uid, spot, eta if eta and eta > 0 else None)
+                    out.update(reply="nlp_booked", params={"spot": spot, "eta": eta if eta and eta > 0 else None})
+            elif intent == "cancel":
+                parking.cancel(conn, now, uid)
+                out.update(reply="nlp_cancelled")
+            elif intent == "status":
+                if mine:
+                    out.update(reply="nlp_status_" + mine["status"], params={"spot": mine["spot_id"]})
+                else:
+                    out.update(reply="nlp_status_none")
+            elif intent == "price":
+                out.update(reply="nlp_price", params={"p": round(parking.price_at(conn)(now), 2)})
+            elif intent == "free":
+                busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
+                n = sum(1 for r in conn.execute("SELECT * FROM spots") if r["id"] not in busy and parking.can_use(user, r))
+                out.update(reply="nlp_free", params={"n": n})
+        except parking.ParkingError as e:
+            out.update(ok=False, reply="e_" + e.code)
+        db.log(conn, now, "nlp", text=text, intent=intent)
+        conn.commit()
+    return jsonify(out)
 
 
 @app.post("/api/book")

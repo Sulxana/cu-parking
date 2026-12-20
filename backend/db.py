@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS bookings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER, plate TEXT, spot_id TEXT,
-    created_by TEXT,          -- app | guard | admin
+    created_by TEXT,          -- app | guard | history (simulated past bookings)
     status TEXT,              -- hold | parked | done | cancelled | expired
     created_at REAL, eta_at REAL, base_rate REAL,
     arrived_at REAL, left_at REAL,
@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS prices (      -- hourly prices chosen by ML + Optimiz
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 """
 
-SCHEMA_VERSION = 4   # bump when the schema changes: the demo database is rebuilt
+SCHEMA_VERSION = 5   # bump when the schema changes: the demo database is rebuilt
 
 DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
     (1, "გიორგი", "student", "AA-001-AA", 0, 20.0),

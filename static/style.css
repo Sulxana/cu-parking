@@ -286,3 +286,14 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .tgl span::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:var(--sh-1);transition:transform .2s var(--ease)}
 .tgl.on span{background:var(--acc)}.tgl.on span::after{transform:translateX(16px)}
 .tgl:focus-visible{outline:3px solid var(--acc);outline-offset:2px;border-radius:8px}
+
+/* ---------- NLP: ask by text ---------- */
+.ask{display:flex;gap:8px;align-items:center;background:var(--soft);border-radius:var(--r);padding:4px 4px 4px 4px}
+.ask input{background:transparent;min-height:48px;border:0;font-size:16px;padding:0 12px}
+.ask input:focus{background:transparent;border:0}
+.ask:focus-within{box-shadow:0 0 0 2px var(--acc)}
+.ask-go{flex:none;width:44px;height:44px;border-radius:14px;border:0;background:var(--ink);color:var(--bg);display:grid;place-items:center;cursor:pointer}
+.ask-go:active{transform:scale(.94)}
+.bubble{margin-top:10px;background:var(--acc-soft);color:var(--ink);border-radius:18px 18px 18px 6px;padding:10px 14px;font-weight:600;font-size:15px;animation:enter .3s var(--ease) both}
+.bubble.bad{background:color-mix(in srgb,var(--bad) 12%,transparent)}
+.bubble small{display:block;font-weight:500;font-size:12px;color:var(--mut);margin-top:3px}
