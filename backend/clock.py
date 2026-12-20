@@ -28,5 +28,5 @@ class SimClock:
     def jump(self, minutes):
         self.anchor_sim += minutes * 60
 
-    def reset(self):
-        self.__init__(speed=self.speed)
+    def reset(self, start_hour=9, start_minute=50, speed=None):
+        self.__init__(start_hour, start_minute, self.speed if speed is None else speed)

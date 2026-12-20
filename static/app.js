@@ -445,7 +445,8 @@ function adminView() {
       <div class="kpi"><span>${t('k_parked')}</span><b>${S.counts.parked}</b></div></div>
     <div class="card stack"><p class="h3" style="margin:0">${t('demo_time')}</p>
       <div class="seg3">${[1, 10, 60].map(v => `<button type="button" class="${S.speed === v ? 'on' : ''}" data-speed="${v}">×${v}</button>`).join('')}</div>
-      <div class="grid2"><button type="button" class="btn sm" data-act="jump">+15 ${t('min')}</button><button type="button" class="btn sm ghost" data-act="reset">${t('restart')}</button></div></div>
+      <div class="grid2"><button type="button" class="btn sm" data-act="jump">+15 ${t('min')}</button><button type="button" class="btn sm ghost" data-act="reset">${t('restart')}</button></div>
+      <button type="button" class="btn acc full" data-act="demo">${t('demo_prep')}</button></div>
     <div class="card"><p class="h3">${t('spot_type')}${s ? ' · <span style="color:var(--acc)">' + s.id + '</span>' : ''}</p>${s ? `<div class="opts four">${['regular', 'vip', 'staff', 'disabled'].map(v => `<button type="button" class="opt ${s.type === v ? 'on' : ''}" data-type="${v}">${t('t_' + v)}</button>`).join('')}</div>` : `<p class="mut">${t('tap_spot')}</p>`}</div>
     ${forecastCard()}
     <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('exp_title')}</p><span class="badge">${t('exp_total', { n: dec((Math.round(S.expected_arrivals * 10) / 10).toString()) })}</span></div><p class="mut" style="margin:2px 0 8px">${t('exp_sub')}</p>
@@ -583,6 +584,7 @@ $('panel').addEventListener('click', async e => {
   }
   else if (b.dataset.speed) await api('/api/admin/clock', { speed: +b.dataset.speed });
   else if (a === 'jump') await api('/api/admin/clock', { jump: 15 });
+  else if (a === 'demo') { const j = await api('/api/admin/demo'); if (j.ok) { seenReceipt = 0; store.set('cu-receipt', 0); sel = null; best = null; chat = null; gateResult = null; toast(t('demo_ready')); } }
   else if (a === 'reset') { await api('/api/admin/reset'); seenReceipt = 0; store.set('cu-receipt', 0); sel = null; }
   else if (b.dataset.type) await api('/api/admin/spot', { spot_id: sel, type: b.dataset.type });
   else if (a === 'tariffs') { const j = await api('/api/admin/tariffs', { tariffs: S.tariffs.map(x => ({ id: x.id, price: $('tf-' + x.id).value })) }); if (j.ok) toast(t('saved')); }

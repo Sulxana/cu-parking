@@ -351,6 +351,25 @@ def api_reset():
     return jsonify({"ok": True})
 
 
+@app.post("/api/admin/demo")
+def api_demo():
+    """One click before the defense: a clean, realistic morning with something to show in every panel."""
+    with lock:
+        clock.reset(10, 20, speed=10)          # Thursday-like peak hour, 1 s = 10 s
+        now = clock.now()
+        db.reset(conn, now)
+        recompute()
+        # Luka (unreliable) booked 25 min ago and is late; Nino is on her way; Ana parked in the disabled spot
+        conn.execute("UPDATE users SET balance = 15 WHERE id = 6")
+        parking.book(conn, now - 25 * 60, 6, parking.suggest_spot(conn), 10)
+        parking.book(conn, now - 4 * 60, 2, parking.suggest_spot(conn), 15)
+        parking.book(conn, now - 30 * 60, 4, "C1", 10)
+        parking.gate_enter(conn, now - 20 * 60, "DD-004-DD")
+        db.log(conn, now, "demo")
+        conn.commit()
+    return jsonify({"ok": True})
+
+
 @app.post("/api/admin/recompute")
 def api_recompute():
     with lock:
