@@ -33,7 +33,8 @@ RULES = [
     # a driver whose late booking was handed to a waiting promise still comes: let them in if a spot is free
     ("G7", ["was_released", "spot_available"], "booking_found"),
     # promises: a spot at the arrival time
-    ("P1", ["chance_high_enough", "no_active_booking", "balance_ok", "within_horizon", "earlier_promises_safe"],
+    # premises in the order a driver would fix them: the chance comes last (it depends on the time asked)
+    ("P1", ["no_active_booking", "balance_ok", "within_horizon", "earlier_promises_safe", "chance_high_enough"],
      "can_promise"),
     ("P2", ["promise_due", "spot_available"], "assign_spot"),
     ("P3", ["promise_due", "no_spot_available", "noshow_likely"], "release_held_spot"),
@@ -93,6 +94,10 @@ class KnowledgeBase:
             if best is None or len(missing) < len(best):
                 best = missing
         return best or [symbol]
+
+
+def premises(rule_name):
+    return next(prem for name, prem, _ in RULES if name == rule_name)
 
 
 def booking_facts(user, spot, spot_free, has_active, balance_ok):

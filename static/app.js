@@ -10,6 +10,7 @@ let role = store.get('cu-role', 'driver');
 let userId = +store.get('cu-user', '1');
 let seenReceipt = +store.get('cu-receipt', '0');
 let S = null, sel = null, eta = null, gateResult = null, guestOpen = false;
+let pv = null;     // promise sheet: { move, q: quote, loading, err, custom, tmr }
 let best = null;   // ranked best spots from the Search module (A*)
 let chat = null;   // last NLP answer
 let camState = { status: null, stream: null, seen: null, busy: false };   // camera (neural network)
@@ -221,17 +222,32 @@ function drawMap() {
     const [cx, cy] = spotCenter(s.id);
     const tag = s.type === 'vip' ? `<text class="stag vip" x="${cx}" y="${cy + 8}">VIP</text>` : s.type === 'disabled' ? `<text class="stag dis" x="${cx}" y="${cy + 9}">♿</text>` : s.type === 'staff' ? `<text class="stag vip" x="${cx}" y="${cy + 8}">STAFF</text>` : '';
     return `<g class="spot" data-id="${s.id}" tabindex="0" role="button"><polygon class="hit" points="${pts}"/><polygon class="ring" points="${pts}"/><polygon class="bay" points="${pts}"/>${carShape(s)}<text class="sid" x="${cx}" y="${cy - (tag ? 3 : 0)}">${s.id}</text>${tag}</g>`;
-  }).join('')}</g>`;
-  spotEls = {};
+  }).join('')}</g><g id="soon"></g>`;
+  spotEls = {}; lastSoon = null; lastRoute = '';
   svg.querySelectorAll('.spot').forEach(el => spotEls[el.dataset.id] = el);
   syncSpots(); drawRoute();
 }
-/* the A* route from the gate to the chosen best spot */
+/* ML departure forecast on the map: "≈10:52" over cars that will probably leave within 45 minutes.
+   Shown to the guard and the admin, and to a driver when the yard is full for them or a promise is being made. */
+let lastSoon = null;
+function drawSoon() {
+  const g = $('soon'); if (!g || !S) return;
+  const show = role !== 'driver' || pv || S.free_for_me === 0;
+  const html = !show ? '' : S.spots.filter(s => s.leave && s.leave - S.now < 45 * 60).map(s => {
+    const [cx, cy] = spotCenter(s.id), txt = '≈' + hm(s.leave), w = txt.length * 5.4 + 8;
+    return `<g class="soon ${s.leave_declared ? 'decl' : ''}" transform="translate(${cx} ${cy - 12})"><rect x="${-w / 2}" y="-7" width="${w}" height="14" rx="7"/><text text-anchor="middle" dominant-baseline="central">${txt}</text></g>`;
+  }).join('');
+  if (html !== lastSoon) { g.innerHTML = html; lastSoon = html; }
+}
+/* the A* route from the gate to the chosen best spot (before booking) or to my spot (after) */
+let lastRoute = '';
 function drawRoute() {
   const g = $('route'); if (!g) return;
-  const r = best && sel && best.find(b => b.spot === sel);
-  if (!r || role !== 'driver') { g.innerHTML = ''; return; }
+  const r = (best && sel && best.find(b => b.spot === sel)) || (S && S.my && S.my.route && S.my.status === 'hold' && !pv ? { path: S.my.route } : null);
+  if (!r || role !== 'driver') { if (lastRoute) { g.innerHTML = ''; lastRoute = ''; } return; }
   const pts = r.path.map(p => p.join(',')).join(' '), end = r.path[r.path.length - 1];
+  if (pts === lastRoute) return;                       // called every second: redraw only when it changes
+  lastRoute = pts;
   g.innerHTML = `<polyline class="route-bg" points="${pts}"/><polyline class="route" points="${pts}"/><circle class="route-end" cx="${end[0]}" cy="${end[1]}" r="4"/>`;
 }
 async function getBest() {
@@ -296,58 +312,156 @@ function progress(m) {
   const step = Math.min(3, Math.floor(m / 15));
   return `<div class="prog" data-k="prog">${[1, 1.5, 2, 3].map((k, i) => `<div class="${i === step ? 'on' : ''}"><p><i style="width:${Math.max(0, Math.min(1, (m - i * 15) / 15)) * 100}%"></i></p><span>×${dec(k)}</span></div>`).join('')}</div>`;
 }
+/* the assistant is on every driver screen: before, during and after a booking */
+function askBox() {
+  return `<form class="ask mt12" id="askForm"><input id="ask" autocomplete="off" enterkeyhint="send" placeholder="${t(S.my && ['hold', 'parked', 'promise'].includes(S.my.status) ? 'ask_ph_active' : 'ask_ph')}" aria-label="${t('ask_ph')}"><button type="submit" class="ask-go" aria-label="${t('send')}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l15-7-5 15-3-6z" fill="currentColor"/></svg></button></form>
+    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${esc(chatText(chat))}<small>${t('nlp_intent', { i: t('i_' + chat.intent), c: Math.round(chat.confidence * 100) })}</small>${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}${chat.confirm === 'promise_alt' && chat.params ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="p-accept" data-t="${chat.params.alt_t}">${t('yes_at', { t: hm(chat.params.alt_t) })}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}</div>` : ''}</div>`;
+}
+// a simulation never makes a promise certain: 399 of 400 futures is shown as ">99%", not 100%
+const pctTxt = p => (p >= .995 ? '>99' : Math.round((p || 0) * 100)) + '%';
+/* probability of a spot by arrival time: the curve from the Monte Carlo simulation */
+function curveSvg(q) {
+  const W = 320, H = 128, L = 32, R = 10, T = 10, B = 22, c = q.curve;
+  const t0 = c[0].t, t1 = c[c.length - 1].t;
+  const X = x => L + (W - L - R) * (x - t0) / Math.max(1, t1 - t0), Y = p => T + (H - T - B) * (1 - p);
+  const d = c.map((k, i) => (i ? 'L' : 'M') + X(k.t).toFixed(1) + ' ' + Y(k.p).toFixed(1)).join(' ');
+  let s = [0, .5, 1].map(p => `<line class="cg" x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}"/><text class="ct" x="${L - 5}" y="${Y(p) + 4}" text-anchor="end">${p * 100}%</text>`).join('');
+  s += `<path class="ca" d="${d} L${X(t1)} ${Y(0)} L${X(t0)} ${Y(0)} Z"/><path class="cl" d="${d}"/>`;
+  s += `<line class="cth" x1="${L}" x2="${W - R}" y1="${Y(q.theta)}" y2="${Y(q.theta)}"/><text class="ctl" x="${W - R}" y="${Y(q.theta) + 13}" text-anchor="end">${t('threshold', { p: pctTxt(q.theta) })}</text>`;
+  const step = Math.max(1, Math.round(c.length / 5));
+  s += c.filter((k, i) => i % step === 0).map(k => `<text class="ct" x="${X(k.t)}" y="${H - 6}" text-anchor="middle">${hm(k.t)}</text>`).join('');
+  s += c.map(k => `<circle class="cp ${k.p >= q.theta ? 'ok' : ''}" cx="${X(k.t)}" cy="${Y(k.p)}" r="${k.t === q.t ? 6 : 4}" data-pt="${k.t}"><title>${hm(k.t)} · ${pctTxt(k.p)}</title></circle>`).join('');
+  return `<svg class="curve" viewBox="0 0 ${W} ${H}" role="img" aria-label="${t('curve_label')}">${s}</svg>`;
+}
+function promiseSheet() {
+  const q = pv.q;
+  const head = `<div class="between" style="align-items:flex-start"><div><p class="eyebrow">${t(pv.move ? 'promise_move' : 'promise_title')}</p><p class="title" style="font-size:24px">${t('when_arrive')}</p></div><button type="button" class="ib-x" data-act="p-close" aria-label="✕"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button></div>`;
+  const quick = [20, 40, 60, 120].map(m => `<button type="button" class="opt" data-pin="${m}">${m < 60 ? t('plus_m', { m }) : t('plus_h', { n: m / 60 })}</button>`).join('')
+    + ['09:00', '10:00', '11:00'].map(h => `<button type="button" class="opt" data-ptmr="${h}">${t('tmr_at', { t: h })}</button>`).join('');
+  const custom = `<div class="ptime mt8"><input id="pT" type="time" step="300" value="${esc(pv.custom || '')}" aria-label="${t('own_time')}"><label class="pchk"><input id="pTmr" type="checkbox" ${pv.tmr ? 'checked' : ''}> ${t('tomorrow')}</label><button type="button" class="btn sm" data-act="p-custom">${t('look')}</button></div>`;
+  let res = '';
+  if (pv.loading) res = `<p class="mut mt16">${t('p_counting', { n: 400 })}</p>`;
+  else if (pv.err) res = `<div class="bubble bad mt16">${esc(pv.err)}</div>`;
+  else if (q) {
+    const w = q.why || {};
+    const why = w.far
+      ? [w.forecast != null ? `<span class="chip">${t('why_fc', { t: hm(q.t), b: w.forecast, c: w.capacity })}</span>` : '',
+         `<span class="chip">${t('why_rate', { n: w.rate })}</span>`].join('')
+      : [w.leaving ? `<span class="chip">${t('why_leave', { n: w.leaving, a: hm(w.first), b: hm(w.last) })}</span>` : '',
+         w.noshow ? `<span class="chip">${t('why_noshow', { p: esc(w.noshow.plate), c: pctTxt(w.noshow.p) })}</span>` : '',
+         `<span class="chip">${t('why_free', { n: w.free_now })}</span>`].join('');
+    const alts = [q.nearest, q.best].filter((a, i, arr) => a && a.t !== q.t && arr.findIndex(b => b && b.t === a.t) === i)
+      .map(a => `<button type="button" class="alt" data-act="p-pick" data-t="${a.t}">${hm(a.t)}<small>${pctTxt(a.p)} · ${money(a.price)}${t('per_h')}</small></button>`).join('');
+    res = `<div class="pres mt16 ${q.ok ? 'ok' : 'bad'}"><div><p class="eyebrow" style="margin:0">${t(q.t - S.now > 20 * 3600 || new Date(q.t * 1000).getDate() !== new Date(S.now * 1000).getDate() ? 'p_tmr_at' : 'p_at', { t: hm(q.t) })}</p><p class="hero">${pctTxt(q.p)}</p></div><p class="mut" style="margin:0;text-align:right">${t(q.ok ? 'p_ok' : 'p_low', { th: pctTxt(q.theta) })}</p></div>
+      ${curveSvg(q)}
+      <div class="chips mt8">${why}</div>
+      <p class="mut mt8">${t('p_price', { p: money(q.price), t: hm(q.t) })}</p>
+      ${q.ok ? `<button type="button" class="btn acc full mt12" data-act="p-accept" data-t="${q.t}">${t('p_accept', { p: pctTxt(q.p) })}</button>` : ''}
+      ${alts ? `<p class="h3 mt12" style="margin-bottom:6px">${t(q.ok ? 'p_alts' : 'p_alts_low')}</p><div class="chips">${alts}</div>` : (!q.ok ? `<p class="mut mt8">${t('p_none')}</p>` : '')}
+      <p class="mut center mt12" style="font-size:13px">${t('p_rules', { m: S.lead_min })}</p>`;
+  }
+  return ['psheet' + (pv.move ? 'm' : ''), `<div class="card">${head}<div class="opts pq mt12">${quick}</div>${custom}${res}</div>`];
+}
 function driverView() {
   const my = S.my, me = S.users.find(u => u.id === userId) || S.users[0];
+  if (pv) return promiseSheet();
   if (my && ['done', 'cancelled', 'expired'].includes(my.status) && my.id > seenReceipt) {
-    const sub = my.status === 'cancelled' ? t('end_cancelled') : my.status === 'expired' ? t('end_expired') : my.spot_id;
+    const sub = my.status === 'cancelled' ? t(my.kind === 'promise' && !my.converted_at ? 'end_p_cancelled' : 'end_cancelled') : my.status === 'expired' ? t('end_expired') : my.spot_id;
+    const total = (my.hold_cost || 0) + (my.park_cost || 0);
     return ['receipt' + my.id, `<div class="card"><p class="eyebrow">${t('receipt')} · ${esc(sub)}</p>
       <div class="sum"><span>${t('hold_part')}</span><b>${money(my.hold_cost)}</b></div>
       ${my.status === 'done' ? `<div class="sum"><span>${t('park_part')}</span><b>${money(my.park_cost)}</b></div>` : ''}
-      <div class="sum tot"><span>${t('total')}</span><span>${money((my.hold_cost || 0) + (my.park_cost || 0))}</span></div>
-      <p class="mut center" style="margin:2px 0 14px">${my.free ? t('free_vip') : t('paid_balance')} · ${t('paid_sim')}</p>
+      <div class="sum tot"><span>${t('total')}</span><span>${money(total)}</span></div>
+      <p class="mut center" style="margin:2px 0 14px">${my.free ? t('free_vip') : total > 0 ? t('paid_balance') + ' · ' + t('paid_sim') : t('nothing_paid')}${me.balance < 0 ? ' · ' + t('debt', { m: money(-me.balance) }) : ''}</p>
       <button type="button" class="btn pri full" data-act="ack" data-bid="${my.id}">${t('ok')}</button></div>`];
   }
+  if (my && my.status === 'failed' && my.id > seenReceipt) {
+    return ['failed' + my.id, `<div class="card"><p class="eyebrow">${t('p_failed_title')} · ${hm(my.eta_at)}</p>
+      <p class="title" style="font-size:24px">${t('p_failed_comp', { m: money(my.compensation) })}</p>
+      <p class="mut mt8">${t('p_failed_sub')}</p>
+      <button type="button" class="btn pri full mt16" data-act="ack" data-bid="${my.id}">${t('ok')}</button></div>`];
+  }
+  if (my && my.status === 'released' && my.id > seenReceipt) {
+    return ['released' + my.id, `<div class="card"><p class="eyebrow">${t('released_title')} · ${esc(my.spot_id)}</p>
+      <p class="mut">${t('released_sub')}</p>
+      <div class="sum mt8"><span>${t('hold_part')}</span><b>${money(my.hold_cost)}</b></div>
+      <p class="mut mt8">${t('released_still')}</p>
+      <button type="button" class="btn pri full mt16" data-act="ack" data-bid="${my.id}">${t('ok')}</button></div>`];
+  }
+  if (my && my.status === 'promise') {
+    const risky = my.risk != null && my.risk < .5;
+    return ['promise' + my.id, `<div class="card"><div class="between" style="align-items:center"><p class="eyebrow" style="margin:0">${t('promise_title')} · <b style="color:var(--ink)">${hm(my.eta_at)}</b></p><span class="chip ${risky ? 'warn' : 'acc'}" data-k="risk">${t('p_now', { p: pctTxt(my.risk ?? my.p_accept) })}</span></div>
+      <div class="between mt12"><p class="hero" data-k="min">${dur(my.minutes_to_assign)}</p><p class="hero">${pctTxt(my.p_accept)}</p></div>
+      <p class="mut" style="margin:4px 0 0" data-k="assign">${t('p_assign_at', { t: hm(my.assign_at) })}</p>
+      <ol class="psteps mt12"><li class="done">${t('p_step1', { t: hm(my.promised_at) })}</li><li>${t('p_step2', { t: hm(my.assign_at) })}</li><li>${t('p_step3', { t: hm(my.eta_at) })}</li></ol>
+      ${risky ? `<div class="warnbox mt12">${t('p_risky', { p: pctTxt(my.risk) })}</div>` : ''}
+      <div class="grid2 mt12"><button type="button" class="btn sm" data-act="late" data-m="10">${t('late_btn', { m: 10 })}</button><button type="button" class="btn sm" data-act="p-move">${t('other_time')}</button></div>
+      <button type="button" class="btn text full mt8" data-act="cancel">${t('p_cancel_free')}</button>
+      ${askBox()}</div>`];
+  }
   if (my && my.status === 'hold') {
-    return ['hold' + my.id, `<div class="card"><div class="between" style="align-items:center"><p class="eyebrow" style="margin:0">${t('holding')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b></p><span class="chip acc" data-k="mult">×${dec(my.mult)}</span></div>
+    return ['hold' + my.id, `<div class="card"><div class="between" style="align-items:center"><p class="eyebrow" style="margin:0">${t('holding')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b>${my.kind === 'promise' ? ` · ${t('by_promise')}` : ''}</p><span class="chip acc" data-k="mult">×${dec(my.mult)}</span></div>
       <div class="between mt12"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${money(my.live_cost)}</p></div>
       ${progress(my.live_minutes)}
-      <p class="mut" style="margin:8px 0 6px">${t('expires', { t: hm(my.created_at + 3600) })}${my.eta_at ? ' · ' + t('eta_at', { t: hm(my.eta_at) }) : ''}</p>
+      <p class="mut" style="margin:8px 0 6px" data-k="exp">${t('expires', { t: hm(my.created_at + 3600) })}${my.eta_at ? ' · ' + t('eta_at', { t: hm(my.eta_at) }) : ''}</p>
       <p class="mut" style="margin:0 0 12px">${t('enter_at_gate')}</p>
-      <button type="button" class="btn text full" data-act="cancel">${t('cancel')}</button></div>`];
+      <div class="grid2"><button type="button" class="btn sm" data-act="late" data-m="10">${t('late_btn', { m: 10 })}</button><button type="button" class="btn sm ghost" data-act="cancel">${t('cancel')}</button></div>
+      ${askBox()}</div>`];
   }
   if (my && my.status === 'parked') {
+    const lp = my.leave_pred;
     return ['parked' + my.id, `<div class="card"><p class="eyebrow">${t('parked_title')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b></p>
       <div class="between mt8"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${money(my.live_cost + (my.hold_cost || 0))}</p></div>
       ${my.eta_at ? `<div class="chips mt8">${diffBadge(my.eta_at, my.arrived_at)}</div>` : ''}
       <p class="mut" style="margin:10px 0 0" data-k="rate">${t('now_rate', { p: money(my.price_now) })}</p>
-      <p class="mut" style="margin:6px 0 0">${t('exit_at_gate')}</p></div>`];
+      ${lp ? `<p class="mut" style="margin:6px 0 0" data-k="leave">${lp.declared ? t('leave_said', { t: hm(lp.median) }) : t('leave_pred', { t: hm(lp.median) })}</p>` : ''}
+      <p class="h3 mt12" style="margin-bottom:6px">${t('leave_q')}</p>
+      <div class="opts four">${[30, 60, 120, 180].map(m => `<button type="button" class="opt" data-act="leave" data-in="${m}">${m < 60 ? t('in_m', { m }) : t('in_hn', { n: m / 60 })}</button>`).join('')}</div>
+      <p class="mut" style="margin:8px 0 0;font-size:13px">${t('leave_why')}</p>
+      <p class="mut" style="margin:6px 0 0">${t('exit_at_gate')}</p>
+      ${askBox()}</div>`];
   }
   if (sel) {
     const s = S.spots.find(x => x.id === sel);
     const head = `<div class="between" style="align-items:flex-start"><div><p class="eyebrow">${t('z_' + s.zone)}${s.type !== 'regular' ? ' · ' + t('type_' + s.type) : ''}</p><p class="title">${s.id}</p></div><button type="button" class="ib-x" data-act="close" aria-label="✕"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button></div>`;
-    if (s.status !== 'free') return ['busy' + s.id, `<div class="card">${head}<p class="mut mt8">${t(s.status === 'parked' ? 'taken' : 'held')}</p></div>`];
+    if (s.status !== 'free') return ['busy' + s.id, `<div class="card">${head}<p class="mut mt8">${t(s.status === 'parked' ? 'taken' : 'held')}${s.leave ? ' · ' + t('leave_pred_spot', { t: hm(s.leave) }) : ''}</p><button type="button" class="btn ghost full mt12" data-act="promise">${t('promise_btn')}</button></div>`];
     if (!canBook(s)) return ['no' + s.id, `<div class="card">${head}<p class="mut mt8">${t('not_for_you')}</p></div>`];
     const b = best && best.find(x => x.spot === s.id);
     const alts = b ? best.filter(x => x.spot !== s.id).map(x => `<button type="button" class="alt" data-alt="${x.spot}">${x.spot}<small>${t('walk_m', { m: x.walk_m })}</small></button>`).join('') : '';
     const why = b ? `<div class="chips mt12"><span class="chip acc">${b === best[0] ? t('best_tag') : t('others')} · ${t('walk_m', { m: b.walk_m })}</span>${b.preferred ? `<span class="chip">${t('your_type')}</span>` : ''}${alts}</div>` : '';
     const opts = [10, 20, 30, 45, null].map(m => `<button type="button" class="opt ${eta === m ? 'on' : ''}" data-eta="${m ?? ''}" aria-pressed="${eta === m}">${m ?? t('none')}</button>`).join('');
+    const est = estimate(eta);
     return ['spot' + s.id, `<div class="card">${head}${why}
       <p class="h3 mt16">${t('arrive_in')}</p><div class="opts" data-k="opts">${opts}</div>
       <button type="button" class="btn pri full mt16" data-act="book">${t('book_btn')} <span class="price" data-k="rate">${money(S.hold_rate)}${t('per_h')}</span></button>
-      <p class="mut center mt8" style="font-size:13px">${t('price_line')}</p></div>`];
+      <p class="mut center mt8" style="font-size:13px" data-k="est">${t('estimate', { m: money(est.total), h: dec(est.hours) })}</p>
+      <p class="mut center" style="font-size:13px;margin-top:2px">${t('price_line')}</p></div>`];
   }
   const z = zoneStats(), order = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
   const zones = order.filter(k => z[k]).map(k => `<button type="button" class="zchip ${z[k].free ? '' : 'off'}" data-zone="${k}">${t('z_' + k)}<b>${z[k].free}</b></button>`).join('');
   const freeMine = Object.values(z).reduce((a, v) => a + v.free, 0);
+  const star = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z" fill="currentColor"/></svg>`;
+  const clock = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+  const top = freeMine
+    ? `<button type="button" class="btn acc full big" data-act="best">${star}${t('best_btn')}</button>
+       <button type="button" class="btn ghost full mt8" data-act="promise">${clock}${t('promise_btn')}</button>`
+    : `<div class="fullnote">${t('lot_full_me')}</div>
+       <button type="button" class="btn acc full big mt8" data-act="promise">${clock}${t('promise_btn_full')}</button>`;
   return ['pick', `<div class="card">
-    <button type="button" class="btn acc full big" data-act="best" ${freeMine ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z" fill="currentColor"/></svg>${t('best_btn')}</button>
+    ${top}
     <p class="mut center mt8">${t('or_tap')}</p>
-    <form class="ask mt12" id="askForm"><input id="ask" autocomplete="off" enterkeyhint="send" placeholder="${t('ask_ph')}" aria-label="${t('ask_ph')}"><button type="submit" class="ask-go" aria-label="${t('send')}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l15-7-5 15-3-6z" fill="currentColor"/></svg></button></form>
-    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${esc(chatText(chat))}<small>${t('nlp_intent', { i: t('i_' + chat.intent), c: Math.round(chat.confidence * 100) })}</small>${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}</div>` : ''}</div>
+    ${askBox()}
     <div class="between mt16" style="align-items:center"><p class="h3" style="margin:0">${t('zones')}</p><span class="mut" data-k="free">${t('free_n', { n: freeMine })}</span></div>
     <div class="zones mt8" data-k="zones">${zones}</div>
     <div class="chips mt12" data-k="prices"><span class="chip">${t('park_rate', { p: money(S.park_price) })}</span>${S.hint ? `<span class="chip acc">↓ ${t('hint_cheaper', { t: hm(S.hint.at), p: money(S.hint.price) })}</span>` : ''}<span class="chip">${t('hold_rate', { p: money(S.hold_rate) })}</span></div>
-    <div class="between mt12" style="align-items:center"><div class="row" style="display:flex;gap:6px;flex-wrap:wrap"><span class="chip" data-k="bal">${t('balance')} <b>${money(me.balance)}</b></span><span class="chip">${t('reliab')} <b>${me.reliability.score}%</b></span></div><button type="button" class="btn sm ghost" data-act="topup">${t('topup')} <span class="tag">${t('demo')}</span></button></div></div>`];
+    <div class="between mt12" style="align-items:center"><div class="row" style="display:flex;gap:6px;flex-wrap:wrap"><span class="chip ${me.balance < 0 ? 'warn' : ''}" data-k="bal">${t('balance')} <b>${money(me.balance)}</b></span><span class="chip">${t('reliab')} <b>${me.reliability.score}%</b></span></div><button type="button" class="btn sm ghost" data-act="topup">${t('topup')} <span class="tag">${t('demo')}</span></button></div></div>`];
+}
+/* what a booking will cost in total: hold until arrival + parking for the usual stay (ML) */
+function estimate(etaMin) {
+  const m = etaMin || 0, base = S.hold_rate;
+  let hold = 0; for (let i = 0; i < Math.min(m, 60); i++) hold += base / 60 * (i < 15 ? 1 : i < 30 ? 1.5 : i < 45 ? 2 : 3);
+  const me = S.users.find(u => u.id === userId), hours = me && me.usual_stay ? me.usual_stay / 60 : 2;
+  return { total: hold + S.park_price * hours, hours: Math.round(hours * 10) / 10 };
 }
 function chatText(r) {
   const p = r.params || {};
@@ -360,7 +474,7 @@ async function ask(text) {
   haptic();
   const r = await (await fetch('/api/nlp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: userId, text }) })).json();
   chat = r;
-  if (r.reply === 'nlp_booked' || r.reply === 'nlp_cancelled') toast(chatText(r));
+  if (['nlp_booked', 'nlp_cancelled', 'nlp_promised', 'nlp_late', 'nlp_leave'].includes(r.reply)) toast(chatText(r));
   const i = $('ask'); if (i) i.value = '';
   await refresh(); render(true);
 }
@@ -390,7 +504,15 @@ async function scan(gate, image) {
   } finally { camState.busy = false; await refresh(); render(true); }
 }
 function feed(n = 12) {
-  return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost) })}</li>`).join('')}</ul>`;
+  return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost), comp: money(e.comp), at: e.t ? hm(e.t) : '' })}</li>`).join('')}</ul>`;
+}
+/* promises the guard and the admin see: who is coming, when, how likely, and whether a spot is assigned */
+function promiseRows(list) {
+  return list.map(x => {
+    const p = x.status === 'promise' ? (x.risk ?? x.p) : x.p, risky = x.status === 'promise' && p < .5;
+    const st = x.status === 'promise' ? t('ps_wait') : x.status === 'failed' ? t('ps_failed') : x.status === 'hold' ? t('ps_spot', { s: x.spot }) : t('ps_in', { s: x.spot });
+    return `<div class="li"><div><span class="plate">${esc(x.plate)}</span><small>${esc(x.name || '')} · ${hm(x.t)} · ${st}</small></div><span class="badge ${risky || x.status === 'failed' ? 'bad' : x.status === 'promise' ? '' : 'ok'}">${x.status === 'failed' ? '✕' : pctTxt(p)}</span></div>`;
+  }).join('') || `<p class="empty">${t('no_promises')}</p>`;
 }
 function guardView() {
   const r = gateResult;
@@ -401,7 +523,10 @@ function guardView() {
     const cmp = r.diff == null ? '' : ' · ' + (r.diff < -2 ? t('early', { m: -r.diff }) : r.diff > 2 ? t('late', { m: r.diff }) : t('ontime'));
     if (r.open) banner = `<div class="banner ok">✓ ${t('r_open', { spot: r.spot })}${cmp}</div>${why}`;
     else if (r.reason === 'confirm') banner = `<div class="confirm"><p class="h3" style="margin:0">${t('confirm_title', { c: Math.round(r.confidence * 100) })}</p><p class="mut">${esc(r.plate)} · ${t('r_confirm')} · ${esc(r.spot)}</p><button type="button" class="btn acc full" data-act="confirm">${t('confirm_btn')}</button></div>${why}`;
+    else if (r.reason === 'promise_wait') banner = `<div class="banner warn">⏱ ${t('r_promise_wait', { t: hm(r.t - S.lead_min * 60) })}</div>`;
+    else if (r.reason === 'released') banner = `<div class="banner bad">✕ ${t('r_released')}</div>${why}`;
     else banner = `<div class="banner bad">✕ ${t(r.reason === 'already_inside' ? 'r_already' : 'r_nobook', { spot: r.spot })}</div>${why}`;
+    if (r.open && r.after_release) banner = banner.replace('</div>', ` · ${t('r_after_release')}</div>`);
   }
   if (r && r.kind === 'exit') banner = r.open ? `<div class="banner ok">✓ ${t('r_exit', { total: money(r.total) })}${r.booth ? ' · ' + t('paid_booth') : ''}</div>` : `<div class="banner bad">✕ ${t('r_notin')}</div>`;
   const free = S.spots.filter(s => s.status === 'free' && (s.type === 'regular' || s.type === 'vip'));
@@ -422,6 +547,7 @@ function guardView() {
       <label class="field" for="r-name">${t('guest_name')}<input id="r-name" autocomplete="off"></label>
       <label class="field" for="r-spot">${t('spot')}<select id="r-spot"><option value="">${t('auto_spot')}</option>${free.map(s => `<option value="${s.id}">${s.id}${s.type === 'vip' ? ' · VIP' : ''}</option>`).join('')}</select></label>
       <button type="button" class="btn acc full" data-act="register">${t('register')}</button></div></details>
+    <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('promises_coming')}</p><span class="badge">${S.promises.filter(x => x.status === 'promise' || x.status === 'hold').length}</span></div><div>${promiseRows(S.promises.filter(x => x.status === 'promise' || x.status === 'hold'))}</div></div>
     <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('inside')}</p><span class="badge">${S.parked_list.length}</span></div><div>${inside}</div></div>
     <details><summary>${t('journal')}</summary><div>${feed()}</div></details>`;
 }
@@ -439,6 +565,17 @@ function forecastCard() {
     <div class="row mt8" style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mut)"><span><i class="dot" style="background:color-mix(in srgb,var(--ink) 16%,transparent)"></i> ${t('fc_load')} (${t('base_price')})</span><span><i class="dot" style="background:var(--acc)"></i> ${t('fc_load')} (AI)</span><span>₾ ${t('fc_price')}</span></div>
     <div class="between mt12" style="align-items:center"><p class="mut" style="font-size:13px">${t('fc_mae', { m: dec(String(o.mae)), k: o.k, n: o.trained_on })}</p><button type="button" class="btn sm ghost" data-act="recompute">${t('recompute')}</button></div></div>`;
 }
+/* honest numbers about the learned parts, measured on data they did not see */
+function aiCard() {
+  const o = S.opt || {}, cam = (camState.status || {}).report || {};
+  const rows = [
+    [t('ai_fc'), t('ai_fc_v', { m: dec(String(o.mae)), n: o.trained_on })],
+    [t('ai_stay'), t('ai_stay_v', { m: o.stay_mae, b: o.stay_base, n: o.stay_n })],
+    [t('ai_nlp'), o.nlp_acc != null ? t('ai_nlp_v', { a: Math.round(o.nlp_acc * 100), n: o.nlp_n }) : '—'],
+    [t('ai_cam'), cam.cv_accuracy != null ? t('ai_cam_cv', { a: Math.round(cam.cv_accuracy * 100), n: cam.images, k: cam.folds }) : cam.accuracy != null ? t('ai_cam_v', { a: Math.round(cam.accuracy * 100), n: cam.images }) : '—'],
+  ];
+  return `<details><summary>${t('ai_title')}</summary><div>${rows.map(([k, v]) => `<div class="li"><div><span class="plate" style="letter-spacing:0">${k}</span><small>${v}</small></div></div>`).join('')}<p class="mut" style="font-size:13px;margin-top:8px">${t('ai_note')}</p></div></details>`;
+}
 function adminView() {
   const s = sel && S.spots.find(x => x.id === sel);
   const arr = S.arrivals.map(a => `<div class="li"><div><span class="plate">${esc(a.plate)}</span><small>${esc(a.spot_id)} · ${hm(a.arrived_at)}</small></div>${a.created_by === 'guard' ? `<span class="badge">${t('guest')}</span>` : diffBadge(a.eta_at, a.arrived_at)}</div>`).join('') || `<p class="empty">${t('no_arrivals')}</p>`;
@@ -447,12 +584,15 @@ function adminView() {
       <div class="kpi"><span>${t('k_rev')}</span><b>${money(S.revenue)}</b></div>
       <div class="kpi"><span>${t('k_hold')}</span><b>${S.counts.hold}</b></div>
       <div class="kpi"><span>${t('k_parked')}</span><b>${S.counts.parked}</b></div></div>
+    <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('promises_title')}</p><span class="badge">${t('theta_badge', { p: pctTxt(S.theta) })}</span></div>
+      <p class="mut" style="margin:2px 0 8px">${t('promises_sub', { m: S.lead_min, g: S.grace_min })}</p><div>${promiseRows(S.promises)}</div></div>
     <div class="card stack"><p class="h3" style="margin:0">${t('demo_time')}</p>
       <div class="seg3">${[1, 10, 60].map(v => `<button type="button" class="${S.speed === v ? 'on' : ''}" data-speed="${v}">×${v}</button>`).join('')}</div>
       <div class="grid2"><button type="button" class="btn sm" data-act="jump">+15 ${t('min')}</button><button type="button" class="btn sm ghost" data-act="reset">${t('restart')}</button></div>
       <button type="button" class="btn acc full" data-act="demo">${t('demo_prep')}</button></div>
     <div class="card"><p class="h3">${t('spot_type')}${s ? ' · <span style="color:var(--acc)">' + s.id + '</span>' : ''}</p>${s ? `<div class="opts four">${['regular', 'vip', 'staff', 'disabled'].map(v => `<button type="button" class="opt ${s.type === v ? 'on' : ''}" data-type="${v}">${t('t_' + v)}</button>`).join('')}</div>` : `<p class="mut">${t('tap_spot')}</p>`}</div>
     ${forecastCard()}
+    ${aiCard()}
     <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('exp_title')}</p><span class="badge">${t('exp_total', { n: dec((Math.round(S.expected_arrivals * 10) / 10).toString()) })}</span></div><p class="mut" style="margin:2px 0 8px">${t('exp_sub')}</p>
       <div>${S.holds.map(h => { const p = Math.round((1 - h.p_noshow) * 100); return `<div class="li"><div><span class="plate">${esc(h.plate)}</span><small>${esc(h.spot)} · ${h.minutes} ${t('min')}</small></div><div class="prob"><span class="bar"><i style="width:${p}%;background:${p >= 60 ? 'var(--ok)' : p >= 35 ? 'var(--amber)' : 'var(--bad)'}"></i></span><b>${p}%</b></div></div>`; }).join('') || `<p class="empty">${t('no_holds')}</p>`}</div></div>
     <div class="card"><p class="h3">${t('arrivals')}</p><div>${arr}</div></div>
@@ -467,7 +607,7 @@ let lastKey = '', lastHtml = '';
 function render(force) {
   if (!S) return;
   $('clock').innerHTML = `${hm(S.now)}${S.speed !== 1 ? `<small>×${S.speed}</small>` : ''}`;
-  syncSpots();
+  syncSpots(); drawSoon(); drawRoute();
   const panel = $('panel');
   if (role === 'driver') {
     const [key, inner] = driverView(), html = `<div class="sheet">${inner}</div>`;
@@ -548,8 +688,38 @@ $('user').onchange = e => { userId = +e.target.value; store.set('cu-user', userI
 
 /* panel actions */
 $('panel').addEventListener('submit', e => { if (e.target.id === 'askForm') { e.preventDefault(); ask($('ask').value); } });
+async function quotePromise(params) {
+  pv = { ...(pv || {}), loading: true, err: null }; render(true);
+  try {
+    const r = await (await fetch('/api/promise/quote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: userId, ...params }) })).json();
+    if (!pv) return;
+    pv.loading = false;
+    if (r.ok) { pv.q = r.result; pv.err = null; } else pv.err = I18N[lang]['e_' + r.error] || t('e_generic');
+  } catch (e) { if (pv) { pv.loading = false; pv.err = t('e_generic'); } }
+  render(true);
+}
+async function acceptPromise(ts) {
+  const move = pv && pv.move;
+  const j = await api(move ? '/api/promise/move' : '/api/promise', { user_id: userId, t: +ts });
+  if (j.ok) { pv = null; chat = null; toast(t('p_given', { t: hm(j.result.t), p: pctTxt(j.result.p) })); }
+  else if (pv && j.error) { pv.err = (I18N[lang]['e_' + j.error] || t('e_generic')) + (j.p != null ? ` · ${pctTxt(j.p)}` : ''); render(true); }
+  await refresh(); render(true);
+}
 $('panel').addEventListener('click', async e => {
+  const pt = e.target.closest('[data-pt]');
+  if (pt) { haptic(); quotePromise({ t: +pt.dataset.pt }); return; }
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.pin) { haptic(); quotePromise({ in: +b.dataset.pin }); return; }
+  if (b.dataset.ptmr) { haptic(); quotePromise({ hhmm: b.dataset.ptmr, day: 1 }); return; }
+  if (b.dataset.act === 'promise' || b.dataset.act === 'p-move') { haptic(); pv = { move: b.dataset.act === 'p-move' }; sel = null; best = null; drawRoute(); syncSpots(); render(true); return; }
+  if (b.dataset.act === 'p-close') { pv = null; render(true); drawRoute(); return; }
+  if (b.dataset.act === 'p-custom') {
+    const v = $('pT') && $('pT').value, tm = $('pTmr') && $('pTmr').checked;
+    if (!v) { $('pT') && $('pT').focus(); return; }
+    pv.custom = v; pv.tmr = tm; quotePromise({ hhmm: v, day: tm ? 1 : 0 }); return;
+  }
+  if (b.dataset.act === 'p-pick') { haptic(); quotePromise({ t: +b.dataset.t }); return; }
+  if (b.dataset.act === 'p-accept') { haptic(); await acceptPromise(b.dataset.t); return; }
   const me = S.users.find(u => u.id === userId);
   const a = b.dataset.act;
   if (b.dataset.eta !== undefined) { haptic(); eta = b.dataset.eta ? +b.dataset.eta : null; render(true); return; }
@@ -560,6 +730,8 @@ $('panel').addEventListener('click', async e => {
   haptic();
   if (a === 'book') { const j = await api('/api/book', { user_id: userId, spot_id: sel, eta }); if (j.ok) { sel = null; eta = null; best = null; drawRoute(); } }
   else if (a === 'cancel') await api('/api/cancel', { user_id: userId });
+  else if (a === 'late') { const j = await api('/api/eta', { user_id: userId, minutes: +b.dataset.m }); if (j.ok) toast(t('late_done', { t: hm(j.result.eta) })); }
+  else if (a === 'leave') { const j = await api('/api/leave', { user_id: userId, in: +b.dataset.in }); if (j.ok) toast(t('leave_done', { t: hm(j.result.leave_at) })); }
   else if (a === 'nlp-yes') { const j = await api('/api/cancel', { user_id: userId }); chat = j.ok ? { ...chat, confirm: null, reply: 'nlp_cancelled' } : null; }
   else if (a === 'nlp-no') chat = { ...chat, confirm: null, reply: 'nlp_kept' };
   else if (a === 'ack') { seenReceipt = +b.dataset.bid; store.set('cu-receipt', seenReceipt); }

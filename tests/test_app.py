@@ -189,13 +189,37 @@ def test_nlp_is_safe_with_chat_time_and_negation(c):
 
 
 def test_demo_state_matches_defense_script(c):
-    """After 'prepare demo': Mariam (1 GEL) shows the balance rule, Luka holds a spot and is late."""
+    """After 'prepare demo' (10:20, peak hour): the yard is full for students, Luka holds B10 and is
+    late, Ana is in the accessible spot, Mariam (1 GEL) shows the balance rule, the live yard is on."""
     c.post("/api/admin/demo", json={})
-    spot = free_regular(c)[0]
-    assert c.post("/api/book", json={"user_id": 7, "spot_id": spot}).get_json()["error"] == "low_balance"
-    assert c.post("/api/book", json={"user_id": 6, "spot_id": spot}).get_json()["error"] == "one_booking"
-    s = c.get("/api/state?user_id=6").get_json()
-    assert s["my"]["status"] == "hold" and any(h["plate"] == "LL-006-LL" for h in s["holds"])
+    c.post("/api/admin/clock", json={"speed": 1})
+    s = c.get("/api/state?user_id=2").get_json()
+    assert s["free_for_me"] == 0 and s["my"] is None and s["live"]
+    assert any(h["plate"] == "LL-006-LL" and h["spot"] == "B10" for h in s["holds"])
+    assert any(p["plate"] == "DD-004-DD" and p["spot_id"] == "C1" for p in s["parked_list"])
+    r = c.post("/api/promise", json={"user_id": 7, "hhmm": "11:00"}).get_json()
+    assert r["error"] == "low_balance"
+
+
+def test_demo_story_promise_handover_and_departures(c):
+    """The defense story: Nino's promise for 11:00 is safe although the yard is full; at 10:45 she gets
+    Luka's spot (he will not come); from 10:47 visitors leave and Giorgi can book again."""
+    c.post("/api/admin/demo", json={})
+    c.post("/api/admin/clock", json={"speed": 1})
+    c.post("/api/admin/clock", json={"jump": 12})                      # 10:32
+    q = c.post("/api/promise/quote", json={"user_id": 2, "hhmm": "11:00"}).get_json()["result"]
+    assert q["ok"] and q["why"]["noshow"]["plate"] == "LL-006-LL"
+    assert c.post("/api/promise", json={"user_id": 2, "hhmm": "11:00"}).get_json()["ok"]
+    c.post("/api/admin/clock", json={"jump": 14})                      # 10:46
+    s = c.get("/api/state?user_id=2").get_json()
+    assert s["my"]["status"] == "hold" and s["my"]["spot_id"] == "B10"
+    assert [e["kind"] for e in s["events"][:2]] == ["promise_ready", "released"]
+    c.post("/api/admin/clock", json={"jump": 6})                       # 10:52: the live yard let cars out
+    assert c.get("/api/state?user_id=1").get_json()["free_for_me"] >= 2
+    g = c.post("/api/gate/enter", json={"plate": "BB-002-BB"}).get_json()["result"]
+    assert g["open"] and g["spot"] == "B10" and g["diff"] < 0          # Nino came early
+    l = c.post("/api/gate/enter", json={"plate": "LL-006-LL"}).get_json()["result"]
+    assert l["open"] and l["after_release"] and "G7" in l["why"]       # Luka still came: a free spot (rule G7)
 
 
 def test_gate_reports_early_or_late(c):

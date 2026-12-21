@@ -95,10 +95,16 @@ def day_start(ts):
     return datetime.fromtimestamp(ts).replace(hour=0, minute=0, second=0).timestamp()
 
 
+def spot_dicts():
+    return [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"], "pts": json.loads(r["pts"])}
+            for r in conn.execute("SELECT * FROM spots")]
+
+
 def state(user_id):
     now = clock.now()
     save_clock()
     parking.expire_holds(conn, now)
+    promises.live_yard(conn, now, models)     # demo: anonymous cars leave at their simulated time
     promises.tick(conn, now, models)          # promises get their spots / are watched / fail
     tariffs = parking.tariffs(conn)
     load = parking.load(conn)
@@ -125,6 +131,8 @@ def state(user_id):
                 my["live_minutes"] = int(mins)
                 my["live_cost"] = pricing.hold_cost(r["base_rate"], mins)
                 my["mult"] = pricing.hold_mult(int(mins))
+                route = search.best_spots(spot_dicts(), {r["spot_id"]}, lambda s: True, limit=1)   # A*: gate -> my spot
+                my["route"] = route[0]["path"] if route else None
             elif r["status"] == "parked":
                 my["live_minutes"] = int((now - r["arrived_at"]) / 60)
                 price_fn = parking.booking_price(conn, r)
@@ -195,9 +203,10 @@ def state(user_id):
             "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
             "spots": spots, "tariffs": tariffs, "my": my, "counts": counts,
             "revenue": revenue, "arrivals": arrivals, "events": events,
-            "users": [{**dict(r), "reliability": rel[r["id"]]} for r in conn.execute("SELECT * FROM users")],
+            "users": [{**dict(r), "reliability": rel[r["id"]], "usual_stay": models.usual.get(r["id"])}
+                      for r in conn.execute("SELECT * FROM users")],
             "holds": holds, "expected_arrivals": sum(1 - h["p_noshow"] for h in holds),
-            "dynamic": parking.dynamic_on(conn), "hint": hint, "opt": opt_report,
+            "dynamic": parking.dynamic_on(conn), "live": promises.live_on(conn), "hint": hint, "opt": opt_report,
             "prices_today": [r for r in price_rows if r["day"] == today_key],
             "prices_tomorrow": [r for r in price_rows if r["day"] != today_key],
             "parked_list": [dict(r) for r in conn.execute(
@@ -211,6 +220,7 @@ def run(fn, *args):
     with lock:
         now = clock.now()
         parking.expire_holds(conn, now)
+        promises.live_yard(conn, now, models)
         promises.tick(conn, now, models)
         try:
             return jsonify({"ok": True, "result": fn(conn, now, *args)})
@@ -499,23 +509,65 @@ def api_reset():
     return jsonify({"ok": True})
 
 
+DEMO_COHORTS = [   # (how many, role, arrived at, leaves at): a peak-hour morning; times are minutes since midnight
+    (4, "guest", [568, 575, 581, 587], [647, 651, 655, 659]),                      # visitors: ~75 min meetings
+    (14, "student", list(range(520, 535)), [652, 657, 664] + [740 + 2 * i for i in range(7)] + [835, 842, 848, 855]),
+    (12, "student", list(range(608, 620)), [741 + 3 * i for i in range(6)] + [836 + 3 * i for i in range(6)]),
+    (6, "staff", [515, 528, 540, 552, 565, 575], [940, 965, 990, 1005, 1020, 1030]),
+]
+
+
+def demo_plate(rnd):
+    letters = "ABGKLMNTX"
+    return f"{rnd.choice(letters)}{rnd.choice(letters)}-{rnd.randint(100, 999)}-{rnd.choice(letters)}{rnd.choice(letters)}"
+
+
+def api_demo_state(now):
+    """10:20, the busiest hour: every spot a student may use is taken. Luka booked at 10:00 and said
+    he would come at 10:10 (he is unreliable and late); Ana parked in the accessible spot; the VIP
+    spots wait for leadership. Four visitors and a few students will leave at 10:47-11:04 (the
+    "live yard" lets them really leave), so a promise for 11:00 is safe while booking now is not."""
+    import random
+    rnd = random.Random(2412)
+    d0 = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    conn.execute("UPDATE users SET balance = 15 WHERE id = 6")
+    parking.book(conn, d0 + 600 * 60, 6, "B10", 10)                        # Luka: 10:00, "I'll be there at 10:10"
+    parking.book(conn, d0 + 590 * 60, 4, "C1", 10)                         # Ana: accessible spot, arrived on time
+    parking.gate_enter(conn, d0 + 600 * 60, "DD-004-DD")
+    free = [r["id"] for r in conn.execute("SELECT id FROM spots WHERE type='regular' AND id != 'B10' ORDER BY id")]
+    rnd.shuffle(free)
+    k = 0
+    for n, role, arrive, leave in DEMO_COHORTS:
+        for i in range(n):
+            a, l = d0 + arrive[i] * 60, d0 + leave[i] * 60
+            conn.execute("INSERT INTO bookings (plate, spot_id, created_by, status, created_at, base_rate, arrived_at,"
+                         " role, kind, sim_leave) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (demo_plate(rnd), free[k], "app", "parked", a - 600, 0.9, a, role, "now", l))
+            k += 1
+    conn.execute("INSERT OR REPLACE INTO settings VALUES ('live', '1')")
+
+
 @app.post("/api/admin/demo")
 def api_demo():
-    """One click before the defense: a clean, realistic morning with something to show in every panel."""
+    """One click before the defense: the peak-hour morning of the defense story (see api_demo_state)."""
     with lock:
-        clock.reset(10, 20, speed=10)          # Thursday-like peak hour, 1 s = 10 s
+        clock.reset(10, 20, speed=10)          # peak hour, 1 s = 10 s
         now = clock.now()
-        db.reset(conn, now)
+        db.reset(conn, now, seed_live=False)
         recompute()
-        # Luka (unreliable) booked 25 min ago and is late; Nino is on her way; Ana parked in the disabled spot
-        conn.execute("UPDATE users SET balance = 15 WHERE id = 6")
-        parking.book(conn, now - 25 * 60, 6, parking.suggest_spot(conn), 10)
-        parking.book(conn, now - 4 * 60, 2, parking.suggest_spot(conn), 15)
-        parking.book(conn, now - 30 * 60, 4, "C1", 10)
-        parking.gate_enter(conn, now - 20 * 60, "DD-004-DD")
+        api_demo_state(now)
         db.log(conn, now, "demo")
         conn.commit()
         save_clock(force=True)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/live")
+def api_live():
+    """Live yard on/off: anonymous cars leave at their simulated time (demo only)."""
+    with lock:
+        conn.execute("INSERT OR REPLACE INTO settings VALUES ('live', ?)", ("1" if body().get("on") else "0",))
+        conn.commit()
     return jsonify({"ok": True})
 
 

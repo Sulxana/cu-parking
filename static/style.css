@@ -317,3 +317,36 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .seen span{font-size:13px;color:var(--mut)}
 .seen .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
 .seen .bar i{display:block;height:100%;border-radius:3px}
+
+/* ---------- promises: curve, result, card ---------- */
+.curve{display:block;width:100%;height:auto;margin-top:10px;overflow:visible}
+.curve .cg{stroke:var(--line)}
+.curve .ct{fill:var(--mut);font-size:10.5px;font-family:var(--font)}
+.curve .ca{fill:var(--acc-soft)}
+.curve .cl{fill:none;stroke:var(--acc);stroke-width:2.4;stroke-linejoin:round}
+.curve .cth{stroke:var(--amber);stroke-width:1.5;stroke-dasharray:5 4}
+.curve .ctl{fill:color-mix(in srgb,var(--amber) 70%,var(--ink));font-size:10.5px;font-weight:700;font-family:var(--font)}
+.curve .cp{fill:var(--card);stroke:var(--bad);stroke-width:2;cursor:pointer}
+.curve .cp.ok{stroke:var(--ok)}
+.curve .cp:hover{stroke-width:3}
+.pres{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
+.pres.ok .hero{color:var(--ok)}.pres.bad .hero{color:var(--bad)}
+.opts.pq{display:flex;flex-wrap:wrap;gap:8px}
+.opts.pq .opt{min-height:44px;font-size:14px;padding:0 12px;white-space:nowrap;flex:1 0 auto}
+.ptime{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ptime input[type=time]{min-height:44px;width:auto;flex:1 1 120px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);padding:0 10px;font-size:16px;color:var(--ink)}
+.pchk{display:flex;gap:6px;align-items:center;font-weight:600;font-size:14px;color:var(--ink2)}
+.pchk input[type=checkbox]{appearance:auto;-webkit-appearance:checkbox;width:20px;height:20px;min-height:0;padding:0;margin:0;border:0;background:none;accent-color:var(--acc)}
+.psteps{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.psteps li{position:relative;padding-left:22px;font-size:14px;color:var(--ink2)}
+.psteps li::before{content:"";position:absolute;left:4px;top:6px;width:9px;height:9px;border-radius:50%;border:2px solid var(--line);background:var(--card)}
+.psteps li.done::before{background:var(--ok);border-color:var(--ok)}
+.warnbox{background:color-mix(in srgb,var(--amber) 18%,transparent);border-radius:14px;padding:10px 12px;font-size:14px;font-weight:600;color:var(--ink)}
+.fullnote{background:color-mix(in srgb,var(--bad) 10%,transparent);color:var(--bad);border-radius:14px;padding:10px 12px;font-weight:700;text-align:center}
+.chip.warn{background:color-mix(in srgb,var(--amber) 22%,transparent);color:color-mix(in srgb,var(--amber) 55%,var(--ink))}
+.btn.sm.acc{background:var(--acc);color:#fff}
+/* predicted departures on the map (ML), e.g. "≈10:52" */
+.soon rect{fill:var(--acc);opacity:.92}
+.soon text{fill:#fff;font-size:8.5px;font-weight:800;font-family:var(--font)}
+.soon.decl rect{fill:var(--ok)}
+.banner.warn{background:color-mix(in srgb,var(--amber) 20%,transparent);color:color-mix(in srgb,var(--amber) 45%,var(--ink))}

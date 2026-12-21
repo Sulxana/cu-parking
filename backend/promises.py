@@ -56,7 +56,7 @@ class Models:
     """The learned parts the promise needs, fitted from the (simulated) history."""
 
     def __init__(self):
-        self.stay, self.rates, self.hour_pools, self._pools = None, None, {}, {}
+        self.stay, self.rates, self.hour_pools, self._pools, self.usual = None, None, {}, {}, {}
         self.last_risk_check = 0.0
 
     def fit(self, conn):
@@ -68,6 +68,8 @@ class Models:
             pools.setdefault(datetime.fromtimestamp(v["arrive_ts"]).hour, []).append((v["leave_ts"] - v["arrive_ts"]) / 60)
         self.hour_pools = {h: np.array(s) for h, s in pools.items()}
         self._pools = {}
+        # each demo driver's usual stay (median of their own visits), for the price estimate before booking
+        self.usual = {uid: float(np.median(v)) for uid, v in self.stay.own.items() if len(v) >= 3}
         return self
 
     def pool(self, key, arrive_ts, role, user_id):
@@ -165,7 +167,13 @@ def best_alternative(curve, asked, price_of, theta):
 
 
 def explain(conn, now, models, T, user):
-    """The facts behind the number, for the driver: who will probably leave before T, who will not come."""
+    """The facts behind the number, for the driver: who will probably leave before T, who will not come.
+    For a time more than 3 hours away today's cars do not matter: the forecast and the usual demand do."""
+    if T - now > 3 * 3600:
+        d = datetime.fromtimestamp(T)
+        row = conn.execute("SELECT forecast FROM prices WHERE day=? AND hour=?", (d.strftime("%Y-%m-%d"), d.hour)).fetchone()
+        return {"far": True, "forecast": round(row[0]) if row else None, "capacity": conn.execute("SELECT COUNT(*) FROM spots").fetchone()[0],
+                "rate": round(models.rates.per_minute(T) * 60), "free_now": None}
     leaving = []
     for b in conn.execute("SELECT * FROM bookings WHERE status='parked'").fetchall():
         spot_type = conn.execute("SELECT type FROM spots WHERE id=?", (b["spot_id"],)).fetchone()["type"]
@@ -252,10 +260,11 @@ def create(conn, now, models, user_id, T):
     balance_ok = user["balance"] >= parking.MIN_BALANCE or user["role"] == "vip"   # leadership: free VIP spots
     ok, kb = knowledge.decide_promise(p >= theta, not has_active, balance_ok, in_horizon, safe)
     if not ok:
-        missing = kb.why_not("can_promise")
-        code = {"no_active_booking": "one_booking", "balance_ok": "low_balance", "within_horizon": "too_far",
-                "earlier_promises_safe": "promises_full", "chance_high_enough": "low_chance"}.get(missing[0], "low_chance")
-        raise parking.ParkingError(code, missing=missing, p=round(p, 3), theta=theta)
+        # which premise of rule P1 failed (in the rule's order), as the reason shown to the driver
+        codes = {"no_active_booking": "one_booking", "balance_ok": "low_balance", "within_horizon": "too_far",
+                 "earlier_promises_safe": "promises_full", "chance_high_enough": "low_chance"}
+        missing = [premise for premise in knowledge.premises("P1") if not kb.holds(premise)]
+        raise parking.ParkingError(codes[missing[0]], missing=missing, p=round(p, 3), theta=theta)
     conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, eta_at, base_rate,"
                  " role, kind, promised_at, p_accept, risk, locked_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                  (user_id, user["plate"], None, "app", "promise", now, T, 0, user["role"], "promise", now,
@@ -366,6 +375,33 @@ def tick(conn, now, models):
             res = uncertainty.availability(w, now, types, [max(b["eta_at"], now + 60)], _rng(now, b["id"]), n=200,
                                            wait_min=WAIT_MIN, lead_min=LEAD_MIN)
             conn.execute("UPDATE bookings SET risk=? WHERE id=?", (round(res["p"][0], 3), b["id"]))
+            changed = True
+    if changed:
+        conn.commit()
+    return changed
+
+
+def live_on(conn):
+    r = conn.execute("SELECT v FROM settings WHERE k='live'").fetchone()
+    return bool(r and r[0] == "1")
+
+
+def live_yard(conn, now, models):
+    """Simulation for the demo ("live yard"): anonymous cars really leave, at a time drawn once
+    from the departure model (hidden from the models), and the exit camera records it.
+    The demo drivers never leave by themselves: the presenters move their toy cars."""
+    if not live_on(conn):
+        return False
+    changed = False
+    for b in conn.execute("SELECT * FROM bookings WHERE status='parked' AND user_id IS NULL").fetchall():
+        leave = b["sim_leave"]
+        if leave is None:
+            pool = models.pool(b["id"], b["arrived_at"], b["role"] or "student", None)
+            leave = models.stay.sample_leave(pool, b["arrived_at"], now, np.random.default_rng(b["id"]))
+            conn.execute("UPDATE bookings SET sim_leave=? WHERE id=?", (leave, b["id"]))
+            changed = True
+        if leave <= now:
+            parking.gate_exit(conn, leave, b["plate"])
             changed = True
     if changed:
         conn.commit()

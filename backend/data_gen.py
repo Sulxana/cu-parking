@@ -25,9 +25,10 @@ STUDENTS_PER_LECTURE = [12, 17, 16, 13, 10, 7, 4]  # students who drive to each 
 STAFF_PER_DAY, GUESTS_PER_DAY = 11, 5
 DAY_FACTOR = [1.0, 1.0, .95, 1.0, .85, .40, .12]  # Mon .. Sun
 
-# per demo driver: (past bookings, chance to come, mean minutes late, role, lecture blocks they stay)
-DRIVER_HABITS = {1: (12, .95, 1, "student", 2), 2: (10, .9, 6, "student", 1), 3: (14, .98, -2, "staff", 0),
-                 4: (8, .9, 3, "student", 2), 6: (9, .55, 12, "student", 1), 7: (3, .9, 4, "student", 1)}
+# per demo driver: (times they came, times they did not come, mean minutes late, role, lecture blocks they stay)
+# fixed counts, so every demo starts with the same characters: Luka is the unreliable one
+DRIVER_HABITS = {1: (11, 0, 1, "student", 2), 2: (9, 1, 3, "student", 1), 3: (14, 0, -2, "staff", 0),
+                 4: (8, 0, 2, "student", 2), 6: (5, 4, 14, "student", 1), 7: (3, 0, 3, "student", 1)}
 
 
 def student_stay(rnd, blocks=None):
@@ -129,16 +130,18 @@ def seed_world(conn, now, rnd, days=56):
 
 def seed_driver_history(conn, now, rnd):
     """Past bookings of the demo drivers (reliability) and their visits (their own typical stay)."""
-    for uid, (n, p_come, late, role, blocks) in DRIVER_HABITS.items():
+    for uid, (came, missed, late, role, blocks) in DRIVER_HABITS.items():
         plate = conn.execute("SELECT plate FROM users WHERE id=?", (uid,)).fetchone()[0]
-        for k in range(n):
+        outcomes = [True] * came + [False] * missed
+        rnd.shuffle(outcomes)
+        for k, comes in enumerate(outcomes):
             day = datetime.fromtimestamp(now - (k + 2) * 86400).replace(second=0, microsecond=0)
             h, m = rnd.choice(LECTURES[:4]) if role == "student" else (8, 50)
             start = day.replace(hour=h, minute=m) - timedelta(minutes=15)
             created = start.timestamp() - rnd.choice([10, 15, 20, 30]) * 60
             eta = start.timestamp() if rnd.random() < .7 else None
-            if rnd.random() < p_come:
-                arrive = max((eta or start.timestamp()) + rnd.gauss(late, 4) * 60, created + 60)
+            if comes:
+                arrive = max((eta or start.timestamp()) + rnd.gauss(late, 3) * 60, created + 60)
                 stay = stay_for(role, rnd, blocks or None)
                 left = arrive + stay * 60
                 conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, eta_at,"
@@ -153,6 +156,5 @@ def seed_driver_history(conn, now, rnd):
 
 
 def seed(conn, now):
-    rnd = random.Random(42)
-    seed_world(conn, now, rnd)
-    seed_driver_history(conn, now, rnd)
+    seed_world(conn, now, random.Random(42))
+    seed_driver_history(conn, now, random.Random(7))      # own generator: the drivers do not change with the world
