@@ -30,3 +30,9 @@ class SimClock:
 
     def reset(self, start_hour=9, start_minute=50, speed=None):
         self.__init__(start_hour, start_minute, self.speed if speed is None else speed)
+
+    def restore(self, sim_ts, speed):
+        """Continue from a saved moment (after a server restart), so time never runs backwards."""
+        self.anchor_real = time.time()
+        self.anchor_sim = float(sim_ts)
+        self.speed = float(speed)

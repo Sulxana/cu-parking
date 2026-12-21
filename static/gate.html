@@ -114,12 +114,14 @@ const T = {
     https: 'კამერა მხოლოდ HTTPS-ით მუშაობს. გახსენი https://<კომპიუტერის IP>:5443/gate', live: 'ცოცხლად', waiting: 'მანქანას ველოდები…', waitSub: 'კამერა ყოველ წამს ამოწმებს ზოლს',
     looking: 'ვამოწმებ…', welcome: 'შემობრძანდით, {n}!', welcomeG: 'შემობრძანდით!', spot: 'ადგილი {s}', bye: 'ნახვამდის, {n}!', byeG: 'ნახვამდის!', pay: 'ღირებულება {m}', booth: 'გადახდა ჯიხურთან',
     nobook: 'ჯავშანი არ არის', nobookSub: 'შლაგბაუმი დაკეტილია · ჯერ დაჯავშნე აპში', inside: 'უკვე შიგნითაა', notin: 'ეს მანქანა შიგნით არ არის', unsure: 'კამერა ეჭვობს · {c}%', unsureSub: 'დაცვამ უნდა დაადასტუროს',
-    confirm: 'დაცვამ დაადასტურა — გაღება', loading: 'მოდელი იტვირთება…', nomodel: 'კამერის მოდელი არ არის', empty: 'ცარიელი ზოლი', model: 'CNN · სიზუსტე {a}%', back: 'აპში დაბრუნება', err: 'სერვერთან კავშირი არ არის' },
+    confirm: 'დაცვამ დაადასტურა — გაღება', loading: 'მოდელი იტვირთება…', nomodel: 'კამერის მოდელი არ არის', empty: 'ცარიელი ზოლი', model: 'CNN · სიზუსტე {a}%', back: 'აპში დაბრუნება', err: 'სერვერთან კავშირი არ არის',
+    early: '{m} წთ-ით ადრე', late: '{m} წთ-ით დაგვიანებით', ontime: 'დროზე' },
   en: { title: 'Barrier camera', enter: 'Entry', exit: 'Exit', start: 'Turn camera on', hint: 'Put the phone on a stand and point it at the lane the car comes in by.',
     https: 'The camera needs HTTPS. Open https://<computer IP>:5443/gate', live: 'Live', waiting: 'Waiting for a car…', waitSub: 'The camera checks the lane every second',
     looking: 'Checking…', welcome: 'Welcome, {n}!', welcomeG: 'Welcome!', spot: 'Spot {s}', bye: 'Goodbye, {n}!', byeG: 'Goodbye!', pay: 'Total {m}', booth: 'Pay at the booth',
     nobook: 'No booking', nobookSub: 'The barrier stays closed · book in the app first', inside: 'Already inside', notin: 'This car is not inside', unsure: 'Camera unsure · {c}%', unsureSub: 'Security must confirm',
-    confirm: 'Security confirmed — open', loading: 'Model is loading…', nomodel: 'No camera model', empty: 'Empty lane', model: 'CNN · accuracy {a}%', back: 'Back to the app', err: 'No connection to the server' },
+    confirm: 'Security confirmed — open', loading: 'Model is loading…', nomodel: 'No camera model', empty: 'Empty lane', model: 'CNN · accuracy {a}%', back: 'Back to the app', err: 'No connection to the server',
+    early: '{m} min early', late: '{m} min late', ontime: 'on time' },
 }[lang] || {};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const t = (k, p = {}) => (T[k] ?? k).replace(/\{(\w+)\}/g, (_, n) => esc(p[n]));
@@ -189,7 +191,9 @@ function showSeen(v) {
 function show(g, driver) {
   const plate = `<span class="plate">${esc(g.plate || '')}</span>`;
   const why = g.why && g.why.length ? `<div class="why ${g.open ? '' : 'bad'}">${g.why.map(k => `<span>${g.open ? '✓' : '✕'} ${esc(kb(k))}</span>`).join('')}</div>` : '';
-  if (g.open && g.kind === 'enter') { barrier(true); chime(true); status('ok', driver ? t('welcome', { n: driver }) : t('welcomeG'), `${plate} · ${t('spot', { s: g.spot })}`, why); }
+  // arrival compared with the promised time: early / on time / late
+  const cmp = g.diff == null ? '' : ' · ' + (g.diff < -2 ? t('early', { m: -g.diff }) : g.diff > 2 ? t('late', { m: g.diff }) : t('ontime'));
+  if (g.open && g.kind === 'enter') { barrier(true); chime(true); status('ok', driver ? t('welcome', { n: driver }) : t('welcomeG'), `${plate} · ${t('spot', { s: g.spot })}${cmp}`, why); }
   else if (g.open) { barrier(true); chime(true); status('ok', driver ? t('bye', { n: driver }) : t('byeG'), `${plate} · ${g.booth ? t('booth') : t('pay', { m: money(g.total) })}`); }
   else if (g.reason === 'confirm') {
     chime(false); pending = g;

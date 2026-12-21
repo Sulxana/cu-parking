@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS prices (      -- hourly prices chosen by ML + Optimiz
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 """
 
-SCHEMA_VERSION = 5   # bump when the schema changes: the demo database is rebuilt
+SCHEMA_VERSION = 6   # bump when the schema or demo users change: the demo database is rebuilt
 
 DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
     (1, "გიორგი", "student", "AA-001-AA", 0, 20.0),
@@ -41,6 +41,9 @@ DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in 
     (4, "ანა", "student", "DD-004-DD", 1, 20.0),
     (5, "რექტორატი", "vip", "VV-100-VV", 0, 0.0),
     (6, "ლუკა", "student", "LL-006-LL", 0, 1.0),
+    # after "prepare demo" Luka is topped up (he holds a spot and is late), so the
+    # "balance too low" rule is shown with Mariam, who keeps 1 GEL and has no booking
+    (7, "მარიამი", "student", "MM-007-MM", 0, 1.0),
 ]
 TARIFFS = [(1, 8, 10, 1.5, "morning"), (2, 10, 14, 2.0, "peak"),
            (3, 14, 17, 1.5, "afternoon"), (4, 17, 22, 1.0, "evening"),

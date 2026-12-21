@@ -69,9 +69,12 @@ body.r-driver .mapctl{bottom:calc(var(--sheet-h,240px) + 12px)}
 .fab:active{transform:scale(.92)}
 
 @media(min-width:900px){
-  body.r-driver .app,.app{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:20px;max-width:1360px;margin:0 auto;padding:calc(var(--hdr) + 4px) 20px 20px;align-items:start}
+  /* body:not(.r-driver) .app must be listed too: outside this block it sets display:flex with a
+     higher specificity than .app, which squeezed the security/admin map to 300px and pushed the panel below it */
+  body.r-driver .app,body:not(.r-driver) .app,.app{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:20px;max-width:1360px;margin:0 auto;padding:calc(var(--hdr) + 4px) 20px 20px;align-items:start}
   body.r-driver .hdr{background:color-mix(in srgb,var(--bg) 80%,transparent);backdrop-filter:blur(16px)}
-  .mapwrap,body.r-driver .mapwrap,body:not(.r-driver) .mapwrap{position:sticky;top:calc(var(--hdr) + 4px);inset:auto;height:calc(100vh - var(--hdr) - 24px);margin:0;border-radius:var(--r-lg);border:1px solid var(--line)}
+  /* inset:auto must come before top, or it resets top and the map stops sticking while the panel scrolls */
+  .mapwrap,body.r-driver .mapwrap,body:not(.r-driver) .mapwrap{position:sticky;inset:auto;top:calc(var(--hdr) + 4px);height:calc(100vh - var(--hdr) - 24px);margin:0;border-radius:var(--r-lg);border:1px solid var(--line)}
   body.r-driver .mapctl{bottom:16px}
   .panel,body.r-driver .panel,body:not(.r-driver) .panel{position:static;order:0;max-height:none;overflow:visible;background:none;box-shadow:none;border-radius:0;padding:0}
   body.r-driver .panel::before{display:none}
@@ -273,7 +276,9 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .prob b{min-width:38px;text-align:right;font-variant-numeric:tabular-nums;font-size:14px}
 
 /* ---------- forecast + optimised prices ---------- */
-.fc{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(26px,1fr);gap:6px;align-items:end;padding-bottom:2px}
+/* 14 hourly columns: fit the 400px desktop panel; on a phone the row scrolls inside its card, not the page */
+.scroll{overflow-x:auto;scrollbar-width:thin}
+.fc{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(20px,1fr);gap:4px;align-items:end;padding-bottom:2px}
 .fc-col{display:grid;gap:4px;justify-items:center}
 .fc-col span{font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums}
 .fc-p{font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink2)}

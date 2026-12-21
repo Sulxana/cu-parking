@@ -2,6 +2,7 @@
 import json
 import os
 import threading
+import time
 from datetime import datetime
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -26,6 +27,34 @@ db.init(conn, clock.now())
 forecaster = ml.Forecaster()
 parser = nlp.Parser()
 opt_report = {}
+CLOCK_SAVE_EVERY = 5      # real seconds between saves of the demo clock
+_clock_saved_at = 0.0
+
+
+def save_clock(force=False):
+    """Remember the demo time in the database, so a restart continues from it."""
+    global _clock_saved_at
+    if force or time.time() - _clock_saved_at >= CLOCK_SAVE_EVERY:
+        conn.execute("INSERT OR REPLACE INTO settings VALUES ('clock', ?)",
+                     (json.dumps({"sim": clock.now(), "speed": clock.speed}),))
+        conn.commit()
+        _clock_saved_at = time.time()
+
+
+def restore_clock():
+    """After a restart the clock would jump back to 09:50 while the database keeps later
+    bookings (negative minutes, odd costs). Continue from the saved time instead,
+    and never from a moment earlier than the last logged event."""
+    row = conn.execute("SELECT v FROM settings WHERE k='clock'").fetchone()
+    latest = conn.execute("SELECT MAX(ts) FROM events").fetchone()[0] or 0
+    if row:
+        saved = json.loads(row[0])
+        clock.restore(max(saved["sim"], latest), saved["speed"])
+    elif latest > clock.now():
+        clock.restore(latest, clock.speed)
+
+
+restore_clock()
 
 
 def recompute():
@@ -63,6 +92,7 @@ def day_start(ts):
 
 def state(user_id):
     now = clock.now()
+    save_clock()
     parking.expire_holds(conn, now)
     tariffs = parking.tariffs(conn)
     load = parking.load(conn)
@@ -201,9 +231,11 @@ def api_nlp():
         try:
             if conf < 0.7 or not text:
                 out.update(reply="nlp_unknown")
+            elif intent == "other":
+                out.update(reply="nlp_other")
             elif intent == "book":
                 eta = slots.get("eta")
-                if eta is not None and eta > 60:
+                if slots.get("day") or (eta is not None and eta > 60):
                     out.update(reply="nlp_too_far", params={"max": 60})
                 else:
                     spot = slots.get("spot")
@@ -212,17 +244,21 @@ def api_nlp():
                         spots = [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
                                   "pts": json.loads(r["pts"])} for r in rows]
                         busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
-                        zone = slots.get("zone")
+                        zone, avoid = slots.get("zone"), slots.get("avoid_zone")
                         ranked = search.best_spots(spots, {s["id"] for s in spots} - busy,
-                                                   lambda s: parking.can_use(user, s) and (not zone or s["zone"] == zone), limit=1)
+                                                   lambda s: parking.can_use(user, s) and (not zone or s["zone"] == zone)
+                                                   and s["zone"] != avoid, limit=1)
                         if not ranked:
                             raise parking.ParkingError("lot_full")
                         spot = ranked[0]["spot"]
                     parking.book(conn, now, uid, spot, eta if eta and eta > 0 else None)
                     out.update(reply="nlp_booked", params={"spot": spot, "eta": eta if eta and eta > 0 else None})
             elif intent == "cancel":
-                parking.cancel(conn, now, uid)
-                out.update(reply="nlp_cancelled")
+                # cancelling costs money and loses the spot: ask first, the driver confirms with a button
+                if mine and mine["status"] == "hold":
+                    out.update(reply="nlp_cancel_confirm", params={"spot": mine["spot_id"]}, confirm="cancel")
+                else:
+                    out.update(ok=False, reply="e_no_hold")
             elif intent == "status":
                 if mine:
                     out.update(reply="nlp_status_" + mine["status"], params={"spot": mine["spot_id"]})
@@ -329,6 +365,7 @@ def api_clock():
             clock.set_speed(b["speed"])
         if "jump" in b:
             clock.jump(float(b["jump"]))
+        save_clock(force=True)
     return jsonify({"ok": True})
 
 
@@ -360,6 +397,7 @@ def api_reset():
         clock.reset()
         db.reset(conn, clock.now())
         recompute()
+        save_clock(force=True)
     return jsonify({"ok": True})
 
 
@@ -379,6 +417,7 @@ def api_demo():
         parking.gate_enter(conn, now - 20 * 60, "DD-004-DD")
         db.log(conn, now, "demo")
         conn.commit()
+        save_clock(force=True)
     return jsonify({"ok": True})
 
 

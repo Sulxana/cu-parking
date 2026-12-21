@@ -168,6 +168,52 @@ def test_nlp_understands_georgian_and_english(c):
     assert r["reply"] == "nlp_booked" and r["params"]["spot"].startswith("D")
 
 
+def test_nlp_is_safe_with_chat_time_and_negation(c):
+    """Greetings are off-topic, 'tomorrow' is too far, past times mean tomorrow, negation excludes a zone,
+    and a typed cancellation is only a question until the driver confirms it."""
+    p = nlp.Parser()
+    assert p.intent("გამარჯობა")[0] == "other" and p.intent("hello")[0] == "other"
+    assert p.intent("ორ საათში მოვალ")[0] == "book"           # "I'll come in two hours" is not "cancel"
+    assert c.post("/api/nlp", json={"user_id": 1, "text": "გამარჯობა"}).get_json()["reply"] == "nlp_other"
+    assert c.post("/api/nlp", json={"user_id": 1, "text": "დამიჯავშნე ხვალ 10-ზე"}).get_json()["reply"] == "nlp_too_far"
+    now = A.clock.now()
+    from datetime import datetime
+    past = datetime.fromtimestamp(now - 2 * 3600).strftime("%H:%M")
+    assert p.slots(f"დამიჯავშნე {past}-ზე", now)["eta"] > 60          # a time already past today means tomorrow
+    r = c.post("/api/nlp", json={"user_id": 1, "text": "არ მინდა ღობესთან, სხვაგან დამიჯავშნე"}).get_json()
+    assert r["reply"] == "nlp_booked" and not r["params"]["spot"].startswith("D")
+    r = c.post("/api/nlp", json={"user_id": 1, "text": "გააუქმე ჯავშანი"}).get_json()
+    assert r["reply"] == "nlp_cancel_confirm" and r["confirm"] == "cancel"
+    assert c.get("/api/state?user_id=1").get_json()["my"]["status"] == "hold"   # nothing cancelled yet
+
+
+def test_demo_state_matches_defense_script(c):
+    """After 'prepare demo': Mariam (1 GEL) shows the balance rule, Luka holds a spot and is late."""
+    c.post("/api/admin/demo", json={})
+    spot = free_regular(c)[0]
+    assert c.post("/api/book", json={"user_id": 7, "spot_id": spot}).get_json()["error"] == "low_balance"
+    assert c.post("/api/book", json={"user_id": 6, "spot_id": spot}).get_json()["error"] == "one_booking"
+    s = c.get("/api/state?user_id=6").get_json()
+    assert s["my"]["status"] == "hold" and any(h["plate"] == "LL-006-LL" for h in s["holds"])
+
+
+def test_gate_reports_early_or_late(c):
+    """The gate compares the arrival with the promised time (assignment: early / late)."""
+    c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0], "eta": 20})
+    c.post("/api/admin/clock", json={"jump": 25})
+    r = c.post("/api/gate/enter", json={"plate": "AA-001-AA"}).get_json()["result"]
+    assert r["open"] and r["diff"] == 5
+
+
+def test_clock_continues_after_restart(c):
+    """A restart must not send the demo time back to 09:50 while the database keeps later bookings."""
+    c.post("/api/admin/clock", json={"jump": 90})
+    before = A.clock.now()
+    A.clock.reset()                       # what a fresh server process would do
+    A.restore_clock()
+    assert A.clock.now() >= before - 1
+
+
 def test_camera_endpoint_reports_missing_model(c):
     st = c.get("/api/camera/status").get_json()
     assert "ready" in st

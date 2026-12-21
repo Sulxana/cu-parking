@@ -318,6 +318,7 @@ function driverView() {
   if (my && my.status === 'parked') {
     return ['parked' + my.id, `<div class="card"><p class="eyebrow">${t('parked_title')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b></p>
       <div class="between mt8"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${money(my.live_cost + (my.hold_cost || 0))}</p></div>
+      ${my.eta_at ? `<div class="chips mt8">${diffBadge(my.eta_at, my.arrived_at)}</div>` : ''}
       <p class="mut" style="margin:10px 0 0" data-k="rate">${t('now_rate', { p: money(my.price_now) })}</p>
       <p class="mut" style="margin:6px 0 0">${t('exit_at_gate')}</p></div>`];
   }
@@ -342,7 +343,7 @@ function driverView() {
     <button type="button" class="btn acc full big" data-act="best" ${freeMine ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2.5l2.4 6.1 6.1 2.4-6.1 2.4L12 19.5l-2.4-6.1L3.5 11l6.1-2.4z" fill="currentColor"/></svg>${t('best_btn')}</button>
     <p class="mut center mt8">${t('or_tap')}</p>
     <form class="ask mt12" id="askForm"><input id="ask" autocomplete="off" enterkeyhint="send" placeholder="${t('ask_ph')}" aria-label="${t('ask_ph')}"><button type="submit" class="ask-go" aria-label="${t('send')}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l15-7-5 15-3-6z" fill="currentColor"/></svg></button></form>
-    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${esc(chatText(chat))}<small>${t('nlp_intent', { i: t('i_' + chat.intent), c: Math.round(chat.confidence * 100) })}</small></div>` : ''}</div>
+    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${esc(chatText(chat))}<small>${t('nlp_intent', { i: t('i_' + chat.intent), c: Math.round(chat.confidence * 100) })}</small>${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}</div>` : ''}</div>
     <div class="between mt16" style="align-items:center"><p class="h3" style="margin:0">${t('zones')}</p><span class="mut" data-k="free">${t('free_n', { n: freeMine })}</span></div>
     <div class="zones mt8" data-k="zones">${zones}</div>
     <div class="chips mt12" data-k="prices"><span class="chip">${t('park_rate', { p: money(S.park_price) })}</span>${S.hint ? `<span class="chip acc">↓ ${t('hint_cheaper', { t: hm(S.hint.at), p: money(S.hint.price) })}</span>` : ''}<span class="chip">${t('hold_rate', { p: money(S.hold_rate) })}</span></div>
@@ -396,7 +397,9 @@ function guardView() {
   let banner = '';
   const why = r && r.why ? `<div class="why"><span>${t('why')}:</span>${r.why.map(k => `<span class="wchip ${r.open ? 'ok' : 'bad'}">${r.open ? '✓' : '✕'} ${t('kb_' + k)}</span>`).join('')}</div>` : '';
   if (r && r.kind === 'enter') {
-    if (r.open) banner = `<div class="banner ok">✓ ${t('r_open', { spot: r.spot })}</div>${why}`;
+    // arrival compared with the promised time (assignment: early / late), shown the moment the gate opens
+    const cmp = r.diff == null ? '' : ' · ' + (r.diff < -2 ? t('early', { m: -r.diff }) : r.diff > 2 ? t('late', { m: r.diff }) : t('ontime'));
+    if (r.open) banner = `<div class="banner ok">✓ ${t('r_open', { spot: r.spot })}${cmp}</div>${why}`;
     else if (r.reason === 'confirm') banner = `<div class="confirm"><p class="h3" style="margin:0">${t('confirm_title', { c: Math.round(r.confidence * 100) })}</p><p class="mut">${esc(r.plate)} · ${t('r_confirm')} · ${esc(r.spot)}</p><button type="button" class="btn acc full" data-act="confirm">${t('confirm_btn')}</button></div>${why}`;
     else banner = `<div class="banner bad">✕ ${t(r.reason === 'already_inside' ? 'r_already' : 'r_nobook', { spot: r.spot })}</div>${why}`;
   }
@@ -557,6 +560,8 @@ $('panel').addEventListener('click', async e => {
   haptic();
   if (a === 'book') { const j = await api('/api/book', { user_id: userId, spot_id: sel, eta }); if (j.ok) { sel = null; eta = null; best = null; drawRoute(); } }
   else if (a === 'cancel') await api('/api/cancel', { user_id: userId });
+  else if (a === 'nlp-yes') { const j = await api('/api/cancel', { user_id: userId }); chat = j.ok ? { ...chat, confirm: null, reply: 'nlp_cancelled' } : null; }
+  else if (a === 'nlp-no') chat = { ...chat, confirm: null, reply: 'nlp_kept' };
   else if (a === 'ack') { seenReceipt = +b.dataset.bid; store.set('cu-receipt', seenReceipt); }
   else if (a === 'enter' || a === 'exit') {
     const plate = $('g-plate').value.trim(); if (!plate) { $('g-plate').focus(); return; }
@@ -579,7 +584,8 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'register') {
     const plate = $('r-plate').value.trim(); if (!plate) { $('r-plate').focus(); return; }
     const j = await api('/api/guard/register', { plate, name: $('r-name').value.trim(), spot_id: $('r-spot').value || null });
-    if (j.ok) { gateResult = { kind: 'enter', ...j.result }; guestOpen = false; $('r-plate').value = ''; $('r-name').value = ''; sel = null; }
+    // the result carries its own kind ('guest' / 'no_phone'): keep 'enter' last, or no banner is shown
+    if (j.ok) { gateResult = { ...j.result, who: j.result.kind, kind: 'enter' }; guestOpen = false; $('r-plate').value = ''; $('r-name').value = ''; sel = null; }
   }
   else if (b.dataset.speed) await api('/api/admin/clock', { speed: +b.dataset.speed });
   else if (a === 'jump') await api('/api/admin/clock', { jump: 15 });

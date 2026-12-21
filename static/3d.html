@@ -26,7 +26,16 @@ html,body{margin:0;height:100%;background:#dfe4e9;font-family:"Inter","Noto Sans
 <script>
 {
 const $ = id => document.getElementById(id);
-const SL = { free: 'თავისუფალი', hold: 'დაჯავშნილი', parked: 'დაკავებული' };
+const LANG = (() => { try { return localStorage.getItem('cu-lang') === 'en' ? 'en' : 'ka' } catch (e) { return 'ka' } })();
+const TX = {
+  ka: { model: 'პარკინგის 3D მოდელი', top: 'ზემოდან', title: '3D ხედი', hint: 'ატრიალე თითით, ორი თითით გაადიდე. შეეხე ადგილს.', free: 'თავისუფალი', hold: 'დაჯავშნილი', parked: 'დაკავებული', disabled: 'შშმ' },
+  en: { model: '3D model of the car park', top: 'Top view', title: '3D view', hint: 'Drag to turn, pinch to zoom. Tap a spot.', free: 'Free', hold: 'Booked', parked: 'Occupied', disabled: 'Accessible' },
+}[LANG];
+const SL = { free: TX.free, hold: TX.hold, parked: TX.parked };
+document.documentElement.lang = LANG;
+document.getElementById('c').setAttribute('aria-label', TX.model);
+$('view').textContent = TX.top;
+$('info').innerHTML = `<b>${TX.title}</b><div>${TX.hint}</div><div class="leg"><span><i style="background:#fff;border:1px solid #c9a200"></i>${TX.free}</span><span><i style="background:#ffc21f"></i>${TX.hold}</span><span><i style="background:#7b8591"></i>${TX.parked}</span></div>`;
 const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -126,10 +135,10 @@ canvas.addEventListener('pointerup', e => {
   const r = canvas.getBoundingClientRect(); v.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
   ray.setFromCamera(v, cam); const hit = ray.intersectObjects(pick)[0]; if (!hit) return;
   const s = hit.object.userData;
-  $('info').innerHTML = `<b>${s.id}</b> · ${SL[s.status] || s.status}${s.type !== 'regular' ? ' · ' + (s.type === 'vip' ? 'VIP' : s.type === 'disabled' ? 'შშმ' : s.type) : ''}`;
+  $('info').innerHTML = `<b>${s.id}</b> · ${SL[s.status] || s.status}${s.type !== 'regular' ? ' · ' + (s.type === 'vip' ? 'VIP' : s.type === 'disabled' ? TX.disabled : s.type) : ''}`;
 });
 let top = false;
-function setView() { if (top) { cam.position.set(8, 150, 47.1); ctl.target.set(8, 0, 47); } else { cam.position.set(60, 45, 95); ctl.target.set(6, 0, 44); } ctl.update(); $('view').textContent = top ? '3D' : 'ზემოდან'; }
+function setView() { if (top) { cam.position.set(8, 150, 47.1); ctl.target.set(8, 0, 47); } else { cam.position.set(60, 45, 95); ctl.target.set(6, 0, 44); } ctl.update(); $('view').textContent = top ? '3D' : TX.top; }
 $('view').onclick = () => { top = !top; setView(); };
 function size() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
 addEventListener('resize', size); size(); setView();
