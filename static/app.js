@@ -5,9 +5,16 @@ const store = {
   get(k, d) { try { return localStorage.getItem(k) ?? d } catch (e) { return d } },
   set(k, v) { try { localStorage.setItem(k, v) } catch (e) {} },
 };
+/* the role and the demo driver belong to this tab (sessionStorage), so a driver tab and an admin tab
+   can be open side by side and keep their roles after a reload; a new tab starts with the last ones used */
+const tabStore = {
+  get(k, d) { try { return sessionStorage.getItem(k) ?? store.get(k, d) } catch (e) { return store.get(k, d) } },
+  set(k, v) { try { sessionStorage.setItem(k, v) } catch (e) {} store.set(k, v); },
+};
 let lang = store.get('cu-lang', 'ka');
-let role = store.get('cu-role', 'driver');
-let userId = +store.get('cu-user', '1');
+let role = tabStore.get('cu-role', 'driver');
+let userId = +tabStore.get('cu-user', '1');
+tabStore.set('cu-role', role); tabStore.set('cu-user', userId);      // fix them for this tab
 let seenReceipt = +store.get('cu-receipt', '0');
 let S = null, sel = null, eta = null, gateResult = null, guestOpen = false;
 let pv = null;     // promise sheet: { move, q: quote, loading, err, custom, tmr }
@@ -734,10 +741,10 @@ const openMenu = on => {
 $('menuBtn').onclick = () => { haptic(); openMenu(true); };
 $('menuClose').onclick = $('scrim').onclick = () => openMenu(false);
 addEventListener('keydown', e => { if (e.key === 'Escape' && $('menu').classList.contains('on')) openMenu(false); });
-$('roleSeg').onclick = async e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; store.set('cu-role', role); sel = null; pv = null; gateResult = null; if (role !== 'driver') await camStatus(); if (role === 'admin') await loadSim(); applyChrome(); };
+$('roleSeg').onclick = async e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; tabStore.set('cu-role', role); sel = null; pv = null; gateResult = null; if (role !== 'driver') await camStatus(); if (role === 'admin') await loadSim(); applyChrome(); };
 $('langSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; lang = b.dataset.lang; store.set('cu-lang', lang); applyChrome(); };
 $('themeSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; document.documentElement.dataset.theme = b.dataset.theme; store.set('cu-theme', b.dataset.theme); applyChrome(); };
-$('user').onchange = e => { userId = +e.target.value; store.set('cu-user', userId); sel = null; firstLoad = true; refresh(); };
+$('user').onchange = e => { userId = +e.target.value; tabStore.set('cu-user', userId); sel = null; firstLoad = true; refresh(); };
 
 /* panel actions */
 $('panel').addEventListener('submit', e => { if (e.target.id === 'askForm') { e.preventDefault(); ask($('ask').value); } });

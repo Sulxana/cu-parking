@@ -4,10 +4,10 @@ A convolutional neural network, built like the CS50 "traffic" project:
     input 96x96 colour image
     -> data augmentation (random flip, rotation, zoom, brightness), so a
        few dozen photos per car are enough
-    -> Conv 32 filters 3x3 + max-pooling      (finds edges and corners)
-    -> Conv 64 filters 3x3 + max-pooling      (finds shapes: wheels, windows)
-    -> Conv 96 filters 3x3 + max-pooling
-    -> flatten -> dense 128 (ReLU) -> dropout 0.4
+    -> 4 blocks of Conv 3x3 + max-pooling with 32, 64, 96, 128 filters
+       (edges and corners -> wheels and windows -> whole shapes)
+    -> global average pooling (far fewer weights than flattening)
+    -> dropout 0.3 -> dense 64 (ReLU) -> dropout 0.3
     -> dense with one output per class (softmax = probabilities)
 Classes are the folders in photos/: car1, car2, car3 ... and "none"
 (an empty scene). The softmax probability of the best class is the
