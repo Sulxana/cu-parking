@@ -596,8 +596,9 @@ let simState = { status: 'idle', result: null };
 async function loadSim() { try { simState = await (await fetch('/api/sim')).json(); } catch (e) {} }
 function simCard() {
   const r = simState.result, busy = simState.status === 'running';
-  const head = `<div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('sim_title')}</p><button type="button" class="btn sm ghost" data-act="sim-run" ${busy ? 'disabled' : ''}>${t(busy ? 'sim_running' : 'sim_run')}</button></div>`;
-  if (!r) return `<div class="card">${head}<p class="mut mt8">${t(simState.status === 'error' ? 'sim_error' : 'sim_wait')}</p></div>`;
+  const head = `<p class="h3" style="margin:0">${t('sim_title')}</p>`;
+  const again = `<button type="button" class="btn sm ghost full mt12" data-act="sim-run" ${busy ? 'disabled' : ''}>${t(busy ? 'sim_running' : 'sim_run')}</button>`;
+  if (!r) return `<div class="card">${head}<p class="mut mt8">${t(simState.status === 'error' ? 'sim_error' : 'sim_wait')}</p>${again}</div>`;
   const c = r.classic, p = r.promises, keep = p.promised ? Math.round(100 * p.kept / p.promised) : null;
   const num = v => dec((Math.round(v * 10) / 10).toString());
   const row = (label, a, b, better, fmt = num) => {
@@ -613,7 +614,7 @@ function simCard() {
     ${row(t('sim_away'), c.away, p.away, false)}
     ${row(t('sim_served'), c.served, p.served, true)}
     ${row(t('sim_rev'), c.revenue, p.revenue, null, money)}
-    <p class="mut mt12">${keep != null ? t('sim_kept', { k: keep, n: num(p.promised) }) : ''}</p></div>`;
+    <p class="mut mt12">${keep != null ? t('sim_kept', { k: keep, n: num(p.promised) }) : ''}</p>${again}</div>`;
 }
 /* honest numbers about the learned parts, measured on data they did not see */
 function aiCard() {
@@ -640,7 +641,7 @@ function adminView() {
       <div class="seg3">${[1, 10, 60].map(v => `<button type="button" class="${S.speed === v ? 'on' : ''}" data-speed="${v}">×${v}</button>`).join('')}</div>
       <div class="grid2"><button type="button" class="btn sm" data-act="jump">+15 ${t('min')}</button><button type="button" class="btn sm ghost" data-act="reset">${t('restart')}</button></div>
       <button type="button" class="btn acc full" data-act="demo">${t('demo_prep')}</button>
-      <div class="between" style="align-items:center"><span class="mut" style="font-size:14px">${t('live_sub')}</span><button type="button" class="tgl ${S.live ? 'on' : ''}" data-act="live" aria-pressed="${S.live}"><span></span>${t('live_yard')}</button></div></div>
+      <div><button type="button" class="tgl ${S.live ? 'on' : ''}" data-act="live" aria-pressed="${S.live}"><span></span>${t('live_yard')}</button><p class="mut" style="font-size:13px;margin:2px 0 0">${t('live_sub')}</p></div></div>
     <div class="card"><p class="h3">${t('spot_type')}${s ? ' · <span style="color:var(--acc)">' + s.id + '</span>' : ''}</p>${s ? `<div class="opts four">${['regular', 'vip', 'staff', 'disabled'].map(v => `<button type="button" class="opt ${s.type === v ? 'on' : ''}" data-type="${v}">${t('t_' + v)}</button>`).join('')}</div>` : `<p class="mut">${t('tap_spot')}</p>`}</div>
     ${simCard()}
     ${forecastCard()}
