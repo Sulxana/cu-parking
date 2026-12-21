@@ -44,6 +44,7 @@ python -m venv .venv
 | `backend/optimize.py` | **AI · Optimization:** საათობრივი ფასი (hill climbing) |
 | `backend/nlp.py` | **AI · NLP:** ჯავშანი ტექსტით (Naive Bayes) |
 | `backend/vision.py`, `train_camera.py` | **AI · Neural Networks:** სათამაშო მანქანის ამოცნობა (CNN) |
+| `backend/barrier.py`, `arduino/barrier/` | ფიზიკური ბარიერი: Arduino Uno USB კაბელით წევს SG90 სერვოს, როცა ჭიშკარი იღება ([docs/arduino.md](docs/arduino.md)) |
 | `backend/data_gen.py` | სიმულირებული ისტორია (ML და Uncertainty-სთვის) |
 | `backend/clock.py` | დემოს აჩქარებული საათი |
 | `backend/db.py` | SQLite ბაზა და სადემონსტრაციო მონაცემები |
