@@ -214,3 +214,25 @@ def test_barrier_camera_watches_then_opens_once(c, monkeypatch):
     assert act["gate"]["open"] is True
     out = c.post("/api/camera", json={"image": "x", "gate": "exit", "act": True}).get_json()
     assert out["gate"]["kind"] == "exit" and out["gate"]["open"] is True
+
+
+def test_arduino_gets_open_command_only_when_gate_opens(c, monkeypatch):
+    """USB Arduino: the server writes 'OPEN ENTER' / 'OPEN EXIT' when the rules open the gate."""
+    sent = []
+
+    class FakeSerial:
+        def write(self, data): sent.append(data.decode())
+        def flush(self): pass
+
+    monkeypatch.setattr(A.barrier, "dev", FakeSerial())
+    seen = {"label": "car1", "plate": "AA-001-AA", "confidence": 0.99, "top": []}
+    monkeypatch.setattr(A.recogniser, "model", object())
+    monkeypatch.setattr(A.recogniser, "predict", lambda image: seen)
+    no = c.post("/api/camera", json={"image": "x", "gate": "enter", "act": True}).get_json()
+    assert no["gate"]["open"] is False and sent == []          # no booking: arm stays down
+    c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
+    c.post("/api/camera", json={"image": "x", "gate": "enter", "act": True})
+    c.post("/api/gate/exit", json={"plate": "AA-001-AA"})
+    assert sent == ["OPEN ENTER\n", "OPEN EXIT\n"]
+    assert c.post("/api/barrier/test", json={"gate": "exit"}).get_json()["ok"] is True
+    assert c.get("/api/barrier").get_json()["last"]["cmd"] == "EXIT"

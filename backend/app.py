@@ -15,6 +15,7 @@ import optimize
 import search
 import uncertainty
 import vision
+from barrier import Barrier
 from clock import SimClock
 
 STATIC = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -51,6 +52,8 @@ def recompute():
 recompute()
 recogniser = vision.Recogniser()
 threading.Thread(target=recogniser.load, daemon=True).start()   # TensorFlow loads in the background
+barrier = Barrier()             # Arduino Uno on USB: lifts the real (model) barrier arm
+barrier.start()
 
 
 def body():
@@ -144,12 +147,16 @@ def state(user_id):
                 "WHERE status='parked' ORDER BY arrived_at DESC")]}
 
 
-def run(fn, *args):
+def run(fn, *args, gate=None):
+    """gate="enter"/"exit": when the rules say open, the Arduino lifts that arm too."""
     with lock:
         try:
-            return jsonify({"ok": True, "result": fn(conn, clock.now(), *args)})
+            result = fn(conn, clock.now(), *args)
         except parking.ParkingError as e:
             return jsonify({"ok": False, "error": e.code, **e.data}), 400
+    if gate and isinstance(result, dict) and result.get("open"):
+        result["arduino"] = barrier.open(gate)
+    return jsonify({"ok": True, "result": result})
 
 
 @app.get("/")
@@ -258,7 +265,8 @@ def api_cancel():
 def api_enter():
     b = body()
     conf = b.get("confidence")
-    return run(parking.gate_enter, b["plate"], None if conf is None else float(conf), bool(b.get("confirmed")))
+    return run(parking.gate_enter, b["plate"], None if conf is None else float(conf), bool(b.get("confirmed")),
+               gate="enter")
 
 
 @app.get("/api/camera/status")
@@ -298,7 +306,22 @@ def api_camera():
                                    "confidence": seen["confidence"]}
             else:
                 out["gate"] = {"kind": "enter", **parking.gate_enter(conn, now, seen["plate"], seen["confidence"])}
+    if out["gate"] and out["gate"]["open"]:
+        out["gate"]["arduino"] = barrier.open(out["gate"]["kind"])     # phone saw the car -> Arduino lifts the arm
     return jsonify(out)
+
+
+@app.get("/api/barrier")
+def api_barrier_status():
+    """Is the Arduino plugged in, on which port, and what was the last command."""
+    return jsonify(barrier.status())
+
+
+@app.post("/api/barrier/test")
+def api_barrier_test():
+    """Lift an arm without any car: checks the cable, the sketch and the servo."""
+    kind = "exit" if body().get("gate") == "exit" else "enter"
+    return jsonify({"ok": barrier.open(kind), **barrier.status()})
 
 
 @app.post("/api/topup")
@@ -314,13 +337,13 @@ def api_topup():
 
 @app.post("/api/gate/exit")
 def api_exit():
-    return run(parking.gate_exit, body()["plate"])
+    return run(parking.gate_exit, body()["plate"], gate="exit")
 
 
 @app.post("/api/guard/register")
 def api_register():
     b = body()
-    return run(parking.guard_register, b["plate"], b.get("name") or "", b.get("spot_id"))
+    return run(parking.guard_register, b["plate"], b.get("name") or "", b.get("spot_id"), gate="enter")
 
 
 @app.post("/api/admin/clock")
