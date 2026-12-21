@@ -22,7 +22,7 @@ RULES = [
     ("R6", ["spot_vip"], "free_of_charge"),
     ("R7", ["free_of_charge"], "balance_ok"),
     ("R8", ["balance_enough"], "balance_ok"),
-    ("R9", ["type_allowed", "spot_free", "no_active_booking", "balance_ok"], "can_book"),
+    ("R9", ["type_allowed", "spot_free", "no_active_booking", "balance_ok", "no_cancel_pause"], "can_book"),
     # gate
     ("G1", ["has_hold"], "booking_found"),
     ("G2", ["registered_by_guard"], "booking_found"),
@@ -85,7 +85,7 @@ class KnowledgeBase:
         return best or [symbol]
 
 
-def booking_facts(user, spot, spot_free, has_active, balance_ok):
+def booking_facts(user, spot, spot_free, has_active, balance_ok, paused=False):
     facts = {f"spot_{spot['type']}", f"user_{user['role']}"}
     if user["disabled"]:
         facts.add("user_disabled")
@@ -95,11 +95,13 @@ def booking_facts(user, spot, spot_free, has_active, balance_ok):
         facts.add("no_active_booking")
     if balance_ok:
         facts.add("balance_enough")
+    if not paused:                       # used up the free cancellations a moment ago?
+        facts.add("no_cancel_pause")
     return facts
 
 
-def decide_booking(user, spot, spot_free, has_active, balance_ok):
-    kb = KnowledgeBase(booking_facts(user, spot, spot_free, has_active, balance_ok)).infer()
+def decide_booking(user, spot, spot_free, has_active, balance_ok, paused=False):
+    kb = KnowledgeBase(booking_facts(user, spot, spot_free, has_active, balance_ok, paused)).infer()
     return kb.holds("can_book"), kb
 
 

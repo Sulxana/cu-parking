@@ -6,14 +6,17 @@ Agreed rules:
 - Hold rate = parking price x load % (30% empty lot .. 80% full lot)
   x duration multiplier (x1, x1.5, x2, x3 for each 15 minutes).
 - After 60 minutes without arrival the booking is cancelled.
-- Cancelling within the first 2 minutes is free.
+- Cancelling within the first minute is free. After 2 free cancellations in a
+  day the driver can book again only 30 minutes later (then the count restarts).
 - The hold rate is fixed at the moment of booking; parking is billed per
   minute, each minute at the price of its own hour.
 """
 from datetime import datetime
 
 MAX_HOLD_MIN = 60
-FREE_CANCEL_MIN = 2
+FREE_CANCEL_MIN = 1
+FREE_CANCEL_LIMIT = 2       # free cancellations before a pause
+CANCEL_PAUSE_MIN = 30       # how long the driver then waits to book again
 NIGHT_PRICE = 0.5  # fallback; the night row 22:00-08:00 in the tariff table is a fixed 0.50 GEL/hour
 
 

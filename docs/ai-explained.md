@@ -15,7 +15,7 @@
 
 ## 2. Knowledge — `backend/knowledge.py`
 **აპში:** შეიძლება თუ არა დაჯავშნა; გაიღოს თუ არა ჭიშკარი; „რატომ“-ის ჩიპები დაცვის ეკრანზე.
-**როგორ:** ფაქტები სიმბოლოებია (`user_vip`, `spot_free`…), წესები Horn clause-ებია (`R9: type_allowed ∧ spot_free ∧ no_active_booking ∧ balance_ok → can_book`). **Forward chaining** წესებს მანამ იყენებს, სანამ ახალი არაფერი გამოდის. ყოველ დასკვნას თავისი „მტკიცება“ ახლავს. უარისას `why_not` აჩვენებს, რომელი პირობა აკლდა.
+**როგორ:** ფაქტები სიმბოლოებია (`user_vip`, `spot_free`…), წესები Horn clause-ებია (`R9: type_allowed ∧ spot_free ∧ no_active_booking ∧ balance_ok ∧ no_cancel_pause → can_book`). **Forward chaining** წესებს მანამ იყენებს, სანამ ახალი არაფერი გამოდის. ყოველ დასკვნას თავისი „მტკიცება“ ახლავს. უარისას `why_not` აჩვენებს, რომელი პირობა აკლდა.
 **კითხვა:** „რით განსხვავდება if-ებისგან?“ — წესები მონაცემებია: ახალი წესი სიაში ემატება, დასკვნა და ახსნა კი ავტომატურად გამოდის.
 
 ## 3. Uncertainty — `backend/uncertainty.py`

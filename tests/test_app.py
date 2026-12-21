@@ -94,11 +94,37 @@ def test_vip_spot_only_for_vip_and_free(c):
     assert r["ok"] and r["result"]["free"]
 
 
-def test_cancel_within_two_minutes_is_free(c):
+def test_cancel_within_one_minute_is_free(c):
     c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
     c.post("/api/cancel", json={"user_id": 1})
     my = c.get("/api/state?user_id=1").get_json()["my"]
     assert my["status"] == "cancelled" and my["hold_cost"] == 0
+
+
+def test_cancel_after_one_minute_is_paid_and_not_counted(c):
+    c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
+    c.post("/api/admin/clock", json={"jump": 1.5})
+    c.post("/api/cancel", json={"user_id": 1})
+    s = c.get("/api/state?user_id=1").get_json()
+    assert s["my"]["hold_cost"] > 0 and s["cancels"] == {"left": 2, "until": None}
+
+
+def test_two_free_cancels_then_half_hour_pause(c):
+    spot = free_regular(c)[0]
+    book = lambda uid=1: c.post("/api/book", json={"user_id": uid, "spot_id": spot}).get_json()
+    for left in (1, 0):
+        assert book()["ok"]
+        c.post("/api/cancel", json={"user_id": 1})
+        assert c.get("/api/state?user_id=1").get_json()["cancels"]["left"] == left
+    r = book()
+    assert r["error"] == "cancel_pause" and r["missing"] == ["no_cancel_pause"]
+    assert book(2)["ok"]                          # other drivers are not affected
+    c.post("/api/cancel", json={"user_id": 2})
+    c.post("/api/admin/clock", json={"jump": 29})
+    assert book()["error"] == "cancel_pause"
+    c.post("/api/admin/clock", json={"jump": 1.1})
+    assert c.get("/api/state?user_id=1").get_json()["cancels"] == {"left": 2, "until": None}
+    assert book()["ok"]
 
 
 def test_hold_expires_after_60_minutes(c):

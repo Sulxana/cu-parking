@@ -88,6 +88,7 @@ def state(user_id):
                 mins = (now - r["created_at"]) / 60
                 my["live_minutes"] = int(mins)
                 my["live_cost"] = pricing.hold_cost(r["base_rate"], mins)
+                my["free_cancel"] = not r["free"] and mins <= pricing.FREE_CANCEL_MIN
                 my["mult"] = pricing.hold_mult(int(mins))
             elif r["status"] == "parked":
                 my["live_minutes"] = int((now - r["arrived_at"]) / 60)
@@ -130,7 +131,8 @@ def state(user_id):
               "parked": sum(s["status"] == "parked" for s in spots)}
     return {"now": now, "speed": clock.speed, "load": load, "park_price": price,
             "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
-            "spots": spots, "tariffs": tariffs, "my": my, "counts": counts,
+            "spots": spots, "tariffs": tariffs, "my": my,
+            "cancels": parking.free_cancels(conn, user_id, now) if user_id else None, "counts": counts,
             "revenue": revenue, "arrivals": arrivals, "events": events,
             "users": [{**dict(r), "reliability": rel[r["id"]]} for r in conn.execute("SELECT * FROM users")],
             "holds": holds, "expected_arrivals": sum(1 - h["p_noshow"] for h in holds),
@@ -235,7 +237,7 @@ def api_nlp():
                 n = sum(1 for r in conn.execute("SELECT * FROM spots") if r["id"] not in busy and parking.can_use(user, r))
                 out.update(reply="nlp_free", params={"n": n})
         except parking.ParkingError as e:
-            out.update(ok=False, reply="e_" + e.code)
+            out.update(ok=False, reply="e_" + e.code, params=e.data)
         db.log(conn, now, "nlp", text=text, intent=intent)
         conn.commit()
     return jsonify(out)

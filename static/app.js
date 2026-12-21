@@ -36,7 +36,7 @@ const diffBadge = (etaTs, arr) => {
 async function api(path, body) {
   const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
   const j = await r.json();
-  if (j.ok === false) toast(I18N[lang]['e_' + j.error] || t('e_generic'));
+  if (j.ok === false) toast(I18N[lang]['e_' + j.error] ? t('e_' + j.error, { t: hm(j.until) }) : t('e_generic'));
   return j;
 }
 let toastTimer;
@@ -45,20 +45,27 @@ function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.
 /* =====================================================================
    Map: an SVG whose viewBox is the camera. Pan, pinch, wheel, double-tap,
    inertia and animated fly-to. World units are decimetres.
+   The yard is long from north to south, so the screen shows it turned a
+   quarter turn: north on the left, the university at the bottom. The server
+   keeps real yard coordinates; turn() converts them once, on arrival.
    ===================================================================== */
 const svg = $('map');
-const WORLD = { x: -48, y: -46, w: 245, h: 1000 };
-const MIN_W = 55;
-const cam = { cx: 75, cy: 200, w: WORLD.w };
+const TURN = 150;
+const turn = ([x, y]) => [y, TURN - x];
+const WORLD = { x: -46, y: -47, w: 1000, h: 245 };
+const cam = { cx: 200, cy: 75, w: WORLD.w };
 let vw = 1, vh = 1, anim = null, spotEls = {};
 
 const topInset = () => (role === 'driver' && isPhone()) ? 64 : 0;                       // floating header over the map
 const bottomInset = () => (role === 'driver' && isPhone()) ? ($('panel').offsetHeight || 0) : 0; // bottom sheet over the map
 const camH = (w = cam.w) => w * vh / vw;
-const maxW = () => Math.max(WORLD.w, (WORLD.h + 60) * vw / (vh - topInset() - bottomInset() || vh)) * 1.02;
+const minW = () => Math.max(55, 70 * vw / vh);                                          // closest zoom: about one spot
+const maxW = () => Math.max(WORLD.w, (WORLD.h + 10) * vw / (vh - topInset() - bottomInset() || vh)) * 1.02;
+
+const startW = () => isPhone() ? Math.min(maxW(), WORLD.h * vw / (vh - topInset() - bottomInset() || vh)) : maxW();   // phone: full height, swipe sideways
 
 function clampCam(c = cam) {
-  c.w = Math.min(Math.max(c.w, MIN_W), maxW());
+  c.w = Math.min(Math.max(c.w, minW()), maxW());
   const h = camH(c.w), ti = topInset() / vh * h, bi = bottomInset() / vh * h;
   if (c.w >= WORLD.w) c.cx = WORLD.x + WORLD.w / 2;
   else c.cx = Math.min(Math.max(c.cx, WORLD.x + c.w / 2), WORLD.x + WORLD.w - c.w / 2);
@@ -70,7 +77,7 @@ function applyCam() { const h = camH(); svg.setAttribute('viewBox', `${cam.cx - 
 function toWorld(px, py) { const h = camH(); return [cam.cx - cam.w / 2 + px / vw * cam.w, cam.cy - h / 2 + py / vh * h]; }
 function zoomAt(f, px, py) {
   const [wx, wy] = toWorld(px, py);
-  cam.w = Math.min(Math.max(cam.w * f, MIN_W), maxW());
+  cam.w = Math.min(Math.max(cam.w * f, minW()), maxW());
   cam.cx = wx - (px / vw - .5) * cam.w;
   cam.cy = wy - (py / vh - .5) * camH();
   clampCam(); applyCam();
@@ -98,7 +105,7 @@ function focusSpot(id, zoom = true) {
   const visMid = (topInset() + (vh - topInset() - bottomInset()) / 2) / vh;  // centre of the visible strip
   flyTo({ cx: c[0], cy: c[1] - (visMid - .5) * h, w });
 }
-function fitAll() { flyTo({ w: maxW(), cy: WORLD.y + WORLD.h / 2 }); }
+function fitAll() { flyTo({ w: maxW(), cx: WORLD.x + WORLD.w / 2, cy: WORLD.y + WORLD.h / 2 }); }
 
 /* gestures */
 const ptrs = new Map();
@@ -184,7 +191,7 @@ const LBL = {
 };
 function drawBase() {
   const L = LBL[lang];
-  let h = R('m-bg', -3000, -2000, 6000, 5000);
+  let h = `<g transform="matrix(0 -1 1 0 0 ${TURN})">` + R('m-bg', -3000, -2000, 6000, 5000);
   h += R('m-street', 168, -2000, 40, 5000) + `<line class="m-dash" x1="188" y1="-2000" x2="188" y2="3000"/>`;
   h += R('m-yard', 0, 0, 167, 937) + R('m-plaza', 57, 374, 110, 194);
   h += R('m-pad', 3, 90, 53, 284, 'rx="2"');
@@ -196,12 +203,12 @@ function drawBase() {
   h += R('m-cage', 147, 802, 20, 135, 'rx="2"');
   h += `<line class="m-fence" x1="147" y1="0" x2="147" y2="328"/><line class="m-fence" x1="167" y1="470" x2="167" y2="600"/>`;
   h += `<line class="m-gate" x1="167" y1="390" x2="167" y2="464"/>`;
-  h += `<g transform="translate(167 427)"><rect class="m-gate-pill" x="-17" y="-34" width="34" height="68" rx="17"/><text class="m-gate-txt" transform="rotate(-90)" text-anchor="middle" dominant-baseline="central">${L.gate}</text></g>`;
-  h += `<text class="m-lbl" x="-22" y="460" text-anchor="middle" transform="rotate(-90 -22 460)">${L.bld}</text>`;
-  h += `<text class="m-lbl" x="28" y="444" text-anchor="middle" transform="rotate(-90 28 444)">${L.annex}</text>`;
-  h += `<text class="m-lbl" x="148" y="706" text-anchor="middle" transform="rotate(-90 148 706)">${L.tech}</text>`;
-  h += `<text class="m-lbl" x="188" y="200" text-anchor="middle" transform="rotate(-90 188 200)">${L.street}</text>`;
-  h += `<text class="m-lbl" x="188" y="-20" text-anchor="middle" style="font-weight:800">↑ ${L.n}</text>`;
+  h += '</g>';
+  const label = (x, y, text, ex = '') => { const [X, Y] = turn([x, y]); return `<text class="m-lbl" x="${X}" y="${Y}" text-anchor="middle" dominant-baseline="central" ${ex}>${text}</text>`; };
+  const [gx, gy] = turn([179, 427]);   // just outside the gate, clear of the route line
+  h += `<g transform="translate(${gx} ${gy})"><rect class="m-gate-pill" x="-34" y="-17" width="68" height="34" rx="17"/><text class="m-gate-txt" text-anchor="middle" dominant-baseline="central">${L.gate}</text></g>`;
+  h += label(-22, 460, L.bld) + label(28, 444, L.annex) + label(148, 706, L.tech) + label(180, 200, L.street);
+  h += label(180, -20, '← ' + L.n, 'style="font-weight:800"');
   return h;
 }
 function carShape(s) {
@@ -238,7 +245,7 @@ async function getBest() {
   haptic();
   const j = await (await fetch('/api/best?user_id=' + userId)).json();
   if (!j.ok || !j.best.length) { toast(t('none_free')); return; }
-  best = j.best; sel = best[0].spot; eta = null;
+  best = j.best.map(b => ({ ...b, path: b.path.map(turn) })); sel = best[0].spot; eta = null;
   syncSpots(); drawRoute(); render(true);
   requestAnimationFrame(() => fitPoints(best[0].path));
 }
@@ -246,7 +253,7 @@ function fitPoints(pts) {
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), pad = 40;
   const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
   const visH = Math.max(.25, (vh - topInset() - bottomInset()) / vh);
-  const w = Math.max(MIN_W, x1 - x0, (y1 - y0) * vw / vh / visH);
+  const w = Math.max(minW(), x1 - x0, (y1 - y0) * vw / vh / visH);
   const visMid = (topInset() + (vh - topInset() - bottomInset()) / 2) / vh;
   flyTo({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 - (visMid - .5) * camH(w), w }, 520);
 }
@@ -260,7 +267,7 @@ function flyZone(zone) {
   const pts = zoneStats()[zone].pts, xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
   const visH = (vh - topInset() - bottomInset()) / vh;
-  const w = Math.max(150, Math.min(maxW(), (Math.max(...ys) - Math.min(...ys) + 80) * vw / vh / Math.max(.3, visH)));
+  const w = Math.max(150, Math.min(maxW(), Math.max(Math.max(...xs) - Math.min(...xs) + 80, (Math.max(...ys) - Math.min(...ys) + 80) * vw / vh / Math.max(.3, visH))));
   const visMid = (topInset() + (vh - topInset() - bottomInset()) / 2) / vh;
   flyTo({ cx, cy: cy - (visMid - .5) * camH(w), w });
 }
@@ -313,6 +320,7 @@ function driverView() {
       ${progress(my.live_minutes)}
       <p class="mut" style="margin:8px 0 6px">${t('expires', { t: hm(my.created_at + 3600) })}${my.eta_at ? ' · ' + t('eta_at', { t: hm(my.eta_at) }) : ''}</p>
       <p class="mut" style="margin:0 0 12px">${t('enter_at_gate')}</p>
+      <p class="mut center" style="margin:0" data-k="fcancel">${my.free_cancel ? t('free_cancel', { n: S.cancels.left }) : ''}</p>
       <button type="button" class="btn text full" data-act="cancel">${t('cancel')}</button></div>`];
   }
   if (my && my.status === 'parked') {
@@ -330,9 +338,11 @@ function driverView() {
     const alts = b ? best.filter(x => x.spot !== s.id).map(x => `<button type="button" class="alt" data-alt="${x.spot}">${x.spot}<small>${t('walk_m', { m: x.walk_m })}</small></button>`).join('') : '';
     const why = b ? `<div class="chips mt12"><span class="chip acc">${b === best[0] ? t('best_tag') : t('others')} · ${t('walk_m', { m: b.walk_m })}</span>${b.preferred ? `<span class="chip">${t('your_type')}</span>` : ''}${alts}</div>` : '';
     const opts = [10, 20, 30, 45, null].map(m => `<button type="button" class="opt ${eta === m ? 'on' : ''}" data-eta="${m ?? ''}" aria-pressed="${eta === m}">${m ?? t('none')}</button>`).join('');
-    return ['spot' + s.id, `<div class="card">${head}${why}
+    const pause = s.type !== 'vip' && S.cancels?.until;
+    return ['spot' + s.id + (pause ? 'p' : ''), `<div class="card">${head}${why}
       <p class="h3 mt16">${t('arrive_in')}</p><div class="opts" data-k="opts">${opts}</div>
-      <button type="button" class="btn pri full mt16" data-act="book">${t('book_btn')} <span class="price" data-k="rate">${money(S.hold_rate)}${t('per_h')}</span></button>
+      ${pause ? `<div class="banner bad mt16">${t('e_cancel_pause', { t: hm(pause) })}</div>` : ''}
+      <button type="button" class="btn pri full mt16" data-act="book" ${pause ? 'disabled' : ''}>${t('book_btn')} <span class="price" data-k="rate">${money(S.hold_rate)}${t('per_h')}</span></button>
       <p class="mut center mt8" style="font-size:13px">${t('price_line')}</p></div>`];
   }
   const z = zoneStats(), order = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
@@ -351,6 +361,7 @@ function driverView() {
 function chatText(r) {
   const p = r.params || {};
   if (r.reply === 'nlp_booked' && p.eta) return t('nlp_booked_eta', p);
+  if (r.reply === 'e_cancel_pause') return t(r.reply, { t: hm(p.until) });
   if (r.reply === 'nlp_price') return t('nlp_price', { p: money(p.p) });
   return I18N[lang][r.reply] ? t(r.reply, p) : t('e_generic');
 }
@@ -514,11 +525,12 @@ async function refresh() {
   try {
     const next = await (await fetch('/api/state?user_id=' + userId)).json();
     const hadMine = S && S.spots.find(s => s.mine)?.id;
+    next.spots.forEach(s => { s.pts = s.pts.map(turn); });
     S = next;
     if (firstLoad) {
       firstLoad = false; applyChrome();
       const mine = S.spots.find(s => s.mine);
-      requestAnimationFrame(() => { cam.w = isPhone() ? WORLD.w : maxW(); cam.cy = -1e9; clampCam(); applyCam(); if (mine && role === 'driver') focusSpot(mine.id); });
+      requestAnimationFrame(() => { cam.w = startW(); cam.cx = -1e9; clampCam(); applyCam(); if (mine && role === 'driver') focusSpot(mine.id); });
       return;
     }
     render();
