@@ -8,6 +8,8 @@ Agreed rules (decisions are inferred by the Knowledge module, knowledge.py):
   disabled spots for drivers with that status; staff spots for staff.
 - Booking needs enough virtual balance (except free VIP spots).
 - If the camera is less than 80% sure of a plate, security confirms it.
+- Cancelling is free in the first minute; after two free cancellations the driver
+  waits 30 minutes before booking again.
 - Stating an arrival time is optional; if given, early/late is recorded.
 - Payment is simulated: drivers pay from a virtual balance, guests at the booth.
 """
@@ -81,7 +83,28 @@ def expire_holds(conn, now):
 
 
 WHY_CODES = {"type_allowed": "not_allowed", "spot_free": "spot_busy",
-             "no_active_booking": "one_booking", "balance_ok": "low_balance"}
+             "no_active_booking": "one_booking", "balance_ok": "low_balance",
+             "no_cancel_pause": "cancel_pause"}
+
+
+def free_cancels(conn, user_id, now):
+    """Free cancellations left today, and the time until which booking is paused (or None)."""
+    from datetime import datetime
+    used, day, until = 0, None, 0
+    for (left_at,) in conn.execute(
+            "SELECT left_at FROM bookings WHERE user_id=? AND created_by='app' AND status='cancelled' AND free=0"
+            " AND left_at - created_at <= ? AND left_at <= ? ORDER BY left_at",
+            (user_id, pricing.FREE_CANCEL_MIN * 60, now)):
+        d = datetime.fromtimestamp(left_at).date()
+        used = used + 1 if d == day else 1
+        day = d
+        if used == pricing.FREE_CANCEL_LIMIT:
+            until, used = left_at + pricing.CANCEL_PAUSE_MIN * 60, 0
+    if now < until:
+        return {"left": 0, "until": until}
+    if day != datetime.fromtimestamp(now).date():
+        used = 0
+    return {"left": pricing.FREE_CANCEL_LIMIT - used, "until": None}
 
 
 def book(conn, now, user_id, spot_id, eta_min=None):
@@ -91,11 +114,13 @@ def book(conn, now, user_id, spot_id, eta_min=None):
         raise ParkingError("not_found")
     has_active = bool(conn.execute("SELECT 1 FROM bookings WHERE user_id=? AND status IN ('hold','parked')", (user_id,)).fetchone())
     spot_free = not conn.execute("SELECT 1 FROM bookings WHERE spot_id=? AND status IN ('hold','parked')", (spot_id,)).fetchone()
-    ok, kb = knowledge.decide_booking(user, spot, spot_free, has_active, user["balance"] >= MIN_BALANCE)
+    # VIP spots are free anyway, so the pause does not apply to them
+    until = None if spot["type"] == "vip" else free_cancels(conn, user_id, now)["until"]
+    ok, kb = knowledge.decide_booking(user, spot, spot_free, has_active, user["balance"] >= MIN_BALANCE, bool(until))
     if not ok:
         # which premise of rule R9 (can_book) failed, in the order a driver would fix them
-        missing = [p for p in ("type_allowed", "spot_free", "no_active_booking", "balance_ok") if not kb.holds(p)]
-        raise ParkingError(WHY_CODES.get(missing[0], "not_allowed"), missing=missing, type=spot["type"])
+        missing = [p for p in ("type_allowed", "spot_free", "no_active_booking", "no_cancel_pause", "balance_ok") if not kb.holds(p)]
+        raise ParkingError(WHY_CODES.get(missing[0], "not_allowed"), missing=missing, type=spot["type"], until=until)
     free = kb.holds("free_of_charge")
     base = 0.0 if free else price_at(conn)(now) * pricing.hold_pct(load(conn))
     eta_at = now + eta_min * 60 if eta_min else None

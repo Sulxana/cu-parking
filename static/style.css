@@ -60,7 +60,7 @@ body.r-driver .panel::before{content:"";display:block;width:36px;height:5px;bord
 /* security/admin on phone: tools first, map card below */
 body:not(.r-driver) .app{display:flex;flex-direction:column}
 body:not(.r-driver) .panel{order:-1}
-body:not(.r-driver) .mapwrap{height:62vh;margin:0 12px 12px;border-radius:var(--r-lg);border:1px solid var(--line)}
+body:not(.r-driver) .mapwrap{height:44vh;margin:0 12px 12px;border-radius:var(--r-lg);border:1px solid var(--line)}
 
 /* floating map controls: right edge, thumb reach */
 .mapctl{position:absolute;right:12px;bottom:12px;display:grid;gap:8px;z-index:5;transition:bottom .3s var(--ease)}
@@ -69,13 +69,18 @@ body.r-driver .mapctl{bottom:calc(var(--sheet-h,240px) + 12px)}
 .fab:active{transform:scale(.92)}
 
 @media(min-width:900px){
-  body.r-driver .app,.app{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:20px;max-width:1360px;margin:0 auto;padding:calc(var(--hdr) + 4px) 20px 20px;align-items:start}
+  /* the yard is long and low: map across the full width, panel below it */
+  body.r-driver .app,body:not(.r-driver) .app{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;max-width:1360px;margin:0 auto;padding:calc(var(--hdr) + 4px) 20px 20px}
   body.r-driver .hdr{background:color-mix(in srgb,var(--bg) 80%,transparent);backdrop-filter:blur(16px)}
-  .mapwrap,body.r-driver .mapwrap,body:not(.r-driver) .mapwrap{position:sticky;top:calc(var(--hdr) + 4px);inset:auto;height:calc(100vh - var(--hdr) - 24px);margin:0;border-radius:var(--r-lg);border:1px solid var(--line)}
+  .mapwrap,body.r-driver .mapwrap,body:not(.r-driver) .mapwrap{position:relative;inset:auto;height:clamp(240px,27vw,365px);margin:0;border-radius:var(--r-lg);border:1px solid var(--line)}
+  .mapctl{grid-auto-flow:column}
   body.r-driver .mapctl{bottom:16px}
   .panel,body.r-driver .panel,body:not(.r-driver) .panel{position:static;order:0;max-height:none;overflow:visible;background:none;box-shadow:none;border-radius:0;padding:0}
   body.r-driver .panel::before{display:none}
   body.r-driver .panel>.sheet{background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);padding:22px;box-shadow:var(--sh-2)}
+  body.r-driver .panel{width:100%;max-width:640px;margin:0 auto}
+  body:not(.r-driver) .panel{display:block;columns:3 360px;column-gap:16px}
+  body:not(.r-driver) .panel>*{break-inside:avoid;margin:0 0 16px}
 }
 
 /* ---------- entrance animation for sheet content ---------- */
