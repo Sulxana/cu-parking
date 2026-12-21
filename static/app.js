@@ -48,7 +48,11 @@ function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.
    inertia and animated fly-to. World units are decimetres.
    ===================================================================== */
 const svg = $('map');
-const WORLD = { x: -48, y: -46, w: 245, h: 1000 };
+/* The yard is 17 m x 94 m. On a wide screen it is turned a quarter left (north on the left, the street
+   on top), whenever that makes it bigger: ROT switches the world box, D() maps yard -> screen coordinates. */
+const WORLD_P = { x: -48, y: -46, w: 245, h: 1000 }, WORLD_L = { x: -46, y: -197, w: 1000, h: 245 };
+let ROT = false, WORLD = WORLD_P;
+const D = p => ROT ? [p[1], -p[0]] : p;
 const MIN_W = 55;
 const cam = { cx: 75, cy: 200, w: WORLD.w };
 let vw = 1, vh = 1, anim = null, spotEls = {};
@@ -94,7 +98,8 @@ function spotCenter(id) {
   return [s.pts.reduce((a, p) => a + p[0], 0) / s.pts.length, s.pts.reduce((a, p) => a + p[1], 0) / s.pts.length];
 }
 function focusSpot(id, zoom = true) {
-  const c = spotCenter(id); if (!c) return;
+  const c0 = spotCenter(id); if (!c0) return;
+  const c = D(c0);
   const w = zoom ? Math.min(cam.w, Math.max(150, vw / 2.4)) : cam.w, h = camH(w);
   const visMid = (topInset() + (vh - topInset() - bottomInset()) / 2) / vh;  // centre of the visible strip
   flyTo({ cx: c[0], cy: c[1] - (visMid - .5) * h, w });
@@ -175,7 +180,20 @@ svg.addEventListener('keydown', e => {
 $('zIn').onclick = () => { haptic(); const h = camH(); flyTo({ w: cam.w / 1.6, cy: cam.cy }, 260); void h; };
 $('zOut').onclick = () => { haptic(); flyTo({ w: cam.w * 1.6 }, 260); };
 $('zFocus').onclick = () => { haptic(); const mine = S && S.spots.find(s => s.mine); if (mine) focusSpot(mine.id); else if (sel) focusSpot(sel); else fitAll(); };
-new ResizeObserver(() => { const r = svg.getBoundingClientRect(); vw = r.width || 1; vh = r.height || 1; clampCam(); applyCam(); }).observe($('mapwrap'));
+function wantRot() {
+  if (isPhone()) return false;
+  const sp = Math.min(vw / WORLD_P.w, vh / WORLD_P.h), sl = Math.min(vw / WORLD_L.w, vh / WORLD_L.h);
+  return sl > sp * 1.1;
+}
+function orient() {
+  const r = wantRot();
+  if (r === ROT) return false;
+  ROT = r; WORLD = ROT ? WORLD_L : WORLD_P;
+  drawMap();
+  cam.w = maxW(); cam.cx = WORLD.x + WORLD.w / 2; cam.cy = WORLD.y + WORLD.h / 2;
+  return true;
+}
+new ResizeObserver(() => { const r = svg.getBoundingClientRect(); vw = r.width || 1; vh = r.height || 1; orient(); clampCam(); applyCam(); }).observe($('mapwrap'));
 
 /* drawing */
 const R = (cls, x, y, w, h, ex = '') => `<rect class="${cls}" x="${x}" y="${y}" width="${w}" height="${h}" ${ex}/>`;
@@ -183,6 +201,8 @@ const LBL = {
   ka: { bld: 'კავკასიის უნივერსიტეტი', annex: 'მიშენება', gate: 'ჭიშკარი', tech: 'ტექ. ნაგებობა', street: 'ახვინძის შესახვევი', n: 'ჩ' },
   en: { bld: 'Caucasus University', annex: 'Annex', gate: 'Gate', tech: 'Technical', street: 'Akhvindzis Lane', n: 'N' },
 };
+/* text rotation: as drawn in portrait, or upright when the whole map is turned a quarter left */
+const TR = (deg, x, y) => `transform="rotate(${ROT ? 90 : deg} ${x} ${y})"`;
 function drawBase() {
   const L = LBL[lang];
   let h = R('m-bg', -3000, -2000, 6000, 5000);
@@ -197,12 +217,12 @@ function drawBase() {
   h += R('m-cage', 147, 802, 20, 135, 'rx="2"');
   h += `<line class="m-fence" x1="147" y1="0" x2="147" y2="328"/><line class="m-fence" x1="167" y1="470" x2="167" y2="600"/>`;
   h += `<line class="m-gate" x1="167" y1="390" x2="167" y2="464"/>`;
-  h += `<g transform="translate(167 427)"><rect class="m-gate-pill" x="-17" y="-34" width="34" height="68" rx="17"/><text class="m-gate-txt" transform="rotate(-90)" text-anchor="middle" dominant-baseline="central">${L.gate}</text></g>`;
-  h += `<text class="m-lbl" x="-22" y="460" text-anchor="middle" transform="rotate(-90 -22 460)">${L.bld}</text>`;
-  h += `<text class="m-lbl" x="28" y="444" text-anchor="middle" transform="rotate(-90 28 444)">${L.annex}</text>`;
-  h += `<text class="m-lbl" x="148" y="706" text-anchor="middle" transform="rotate(-90 148 706)">${L.tech}</text>`;
-  h += `<text class="m-lbl" x="188" y="200" text-anchor="middle" transform="rotate(-90 188 200)">${L.street}</text>`;
-  h += `<text class="m-lbl" x="188" y="-20" text-anchor="middle" style="font-weight:800">↑ ${L.n}</text>`;
+  h += `<g transform="translate(167 427)"><rect class="m-gate-pill" x="-17" y="-34" width="34" height="68" rx="17"/><text class="m-gate-txt" ${TR(-90, 0, 0)} text-anchor="middle" dominant-baseline="central">${L.gate}</text></g>`;
+  h += `<text class="m-lbl" x="-22" y="460" text-anchor="middle" ${TR(-90, -22, 460)}>${L.bld}</text>`;
+  h += `<text class="m-lbl" x="28" y="444" text-anchor="middle" ${TR(-90, 28, 444)}>${L.annex}</text>`;
+  h += `<text class="m-lbl" x="148" y="706" text-anchor="middle" ${TR(-90, 148, 706)}>${L.tech}</text>`;
+  h += `<text class="m-lbl" x="188" y="${ROT ? 470 : 200}" text-anchor="middle" ${TR(-90, 188, ROT ? 470 : 200)}>${L.street}</text>`;
+  h += `<text class="m-lbl" x="188" y="-20" text-anchor="middle" style="font-weight:800" ${TR(0, 188, -20)}>${ROT ? '←' : '↑'} ${L.n}</text>`;
   return h;
 }
 function carShape(s) {
@@ -217,12 +237,16 @@ function carShape(s) {
 function drawMap() {
   if (!S) return;
   svg.setAttribute('aria-label', t('map_label'));
-  svg.innerHTML = `<g>${drawBase()}</g><g id="route"></g><g id="spots">${S.spots.map(s => {
+  // label and tag of a spot: one above the other on screen, whichever way the map is turned
+  const at = (cx, cy, up) => ROT ? [cx + up, cy] : [cx, cy - up];
+  svg.innerHTML = `<g ${ROT ? 'transform="rotate(-90)"' : ''}><g>${drawBase()}</g><g id="route"></g><g id="spots">${S.spots.map(s => {
     const pts = s.pts.map(q => q.join(',')).join(' ');
     const [cx, cy] = spotCenter(s.id);
-    const tag = s.type === 'vip' ? `<text class="stag vip" x="${cx}" y="${cy + 8}">VIP</text>` : s.type === 'disabled' ? `<text class="stag dis" x="${cx}" y="${cy + 9}">♿</text>` : s.type === 'staff' ? `<text class="stag vip" x="${cx}" y="${cy + 8}">STAFF</text>` : '';
-    return `<g class="spot" data-id="${s.id}" tabindex="0" role="button"><polygon class="hit" points="${pts}"/><polygon class="ring" points="${pts}"/><polygon class="bay" points="${pts}"/>${carShape(s)}<text class="sid" x="${cx}" y="${cy - (tag ? 3 : 0)}">${s.id}</text>${tag}</g>`;
-  }).join('')}</g><g id="soon"></g>`;
+    const word = s.type === 'vip' ? 'VIP' : s.type === 'disabled' ? '♿' : s.type === 'staff' ? 'STAFF' : '';
+    const [tx, ty] = at(cx, cy, s.type === 'disabled' ? -9 : -8), [ix, iy] = at(cx, cy, word ? 3 : 0);
+    const tag = word ? `<text class="stag ${s.type === 'disabled' ? 'dis' : 'vip'}" x="${tx}" y="${ty}" ${ROT ? TR(0, tx, ty) : ''}>${word}</text>` : '';
+    return `<g class="spot" data-id="${s.id}" tabindex="0" role="button"><polygon class="hit" points="${pts}"/><polygon class="ring" points="${pts}"/><polygon class="bay" points="${pts}"/>${carShape(s)}<text class="sid" x="${ix}" y="${iy}" ${ROT ? TR(0, ix, iy) : ''}>${s.id}</text>${tag}</g>`;
+  }).join('')}</g></g><g id="soon"></g>`;
   spotEls = {}; lastSoon = null; lastRoute = '';
   svg.querySelectorAll('.spot').forEach(el => spotEls[el.dataset.id] = el);
   syncSpots(); drawRoute();
@@ -234,7 +258,7 @@ function drawSoon() {
   const g = $('soon'); if (!g || !S) return;
   const show = role !== 'driver' || pv || S.free_for_me === 0;
   const html = !show ? '' : S.spots.filter(s => s.leave && s.leave - S.now < 45 * 60).map(s => {
-    const [cx, cy] = spotCenter(s.id), txt = '≈' + hm(s.leave), w = txt.length * 5.4 + 8;
+    const [cx, cy] = D(spotCenter(s.id)), txt = '≈' + hm(s.leave), w = txt.length * 5.4 + 8;
     return `<g class="soon ${s.leave_declared ? 'decl' : ''}" transform="translate(${cx} ${cy - 12})"><rect x="${-w / 2}" y="-7" width="${w}" height="14" rx="7"/><text text-anchor="middle" dominant-baseline="central">${txt}</text></g>`;
   }).join('');
   if (html !== lastSoon) { g.innerHTML = html; lastSoon = html; }
@@ -258,8 +282,8 @@ async function getBest() {
   syncSpots(); drawRoute(); render(true);
   requestAnimationFrame(() => fitPoints(best[0].path));
 }
-function fitPoints(pts) {
-  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), pad = 40;
+function fitPoints(pts0) {
+  const pts = pts0.map(D), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), pad = 40;
   const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
   const visH = Math.max(.25, (vh - topInset() - bottomInset()) / vh);
   const w = Math.max(MIN_W, x1 - x0, (y1 - y0) * vw / vh / visH);
@@ -273,10 +297,10 @@ function zoneStats() {
 }
 function flyZone(zone) {
   haptic();
-  const pts = zoneStats()[zone].pts, xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const pts = zoneStats()[zone].pts.map(D), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
   const visH = (vh - topInset() - bottomInset()) / vh;
-  const w = Math.max(150, Math.min(maxW(), (Math.max(...ys) - Math.min(...ys) + 80) * vw / vh / Math.max(.3, visH)));
+  const w = Math.max(150, Math.min(maxW(), Math.max(Math.max(...xs) - Math.min(...xs) + 80, (Math.max(...ys) - Math.min(...ys) + 80) * vw / vh / Math.max(.3, visH))));
   const visMid = (topInset() + (vh - topInset() - bottomInset()) / 2) / vh;
   flyTo({ cx, cy: cy - (visMid - .5) * camH(w), w });
 }
@@ -663,7 +687,7 @@ async function refresh() {
     if (firstLoad) {
       firstLoad = false; applyChrome();
       const mine = S.spots.find(s => s.mine);
-      requestAnimationFrame(() => { cam.w = isPhone() ? WORLD.w : maxW(); cam.cy = -1e9; clampCam(); applyCam(); if (mine && role === 'driver') focusSpot(mine.id); });
+      requestAnimationFrame(() => { orient(); cam.w = isPhone() ? WORLD.w : maxW(); cam.cy = ROT ? WORLD.y + WORLD.h / 2 : -1e9; cam.cx = WORLD.x + WORLD.w / 2; clampCam(); applyCam(); if (mine && role === 'driver') focusSpot(mine.id); });
       return;
     }
     render();
