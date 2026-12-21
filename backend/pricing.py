@@ -3,8 +3,10 @@
 Agreed rules:
 - A booking is a rental of the spot from the moment of booking; there is no end time.
 - Before arrival the driver pays the hold rate, after arrival the parking rate.
-- Hold rate = parking price x load % (30% empty lot .. 80% full lot)
+- Hold rate = parking price x load % (120% empty lot .. 200% full lot)
   x duration multiplier (x1, x1.5, x2, x3 for each 15 minutes).
+  Holding always costs more than parking for the same time: the spot stands
+  empty and earns nothing while the driver is on the way, so the hold pays for it.
 - After 60 minutes without arrival the booking is cancelled.
 - Cancelling within the first minute is free. After 2 free cancellations in a
   day the driver can book again only 30 minutes later (then the count restarts).
@@ -30,8 +32,11 @@ def park_price(tariffs, ts):
 
 
 def hold_pct(load):
-    """Share of the parking price charged while holding, by lot load 0..1."""
-    return 0.30 + 0.50 * max(0.0, min(1.0, load))
+    """Share of the parking price charged while holding, by lot load 0..1.
+
+    Always above 1, so an hour on the way costs more than an hour parked.
+    """
+    return 1.20 + 0.80 * max(0.0, min(1.0, load))
 
 
 def hold_mult(minute):
