@@ -591,6 +591,30 @@ function forecastCard() {
     <div class="row mt8" style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mut)"><span><i class="dot" style="background:color-mix(in srgb,var(--ink) 16%,transparent)"></i> ${t('fc_load')} (${t('base_price')})</span><span><i class="dot" style="background:var(--acc)"></i> ${t('fc_load')} (AI)</span><span>₾ ${t('fc_price')}</span></div>
     <div class="between mt12" style="align-items:center"><p class="mut" style="font-size:13px">${t('fc_mae', { m: dec(String(o.mae)), k: o.k, n: o.trained_on })}</p><button type="button" class="btn sm ghost" data-act="recompute">${t('recompute')}</button></div></div>`;
 }
+/* proof of impact: the same simulated weekdays, played with today's rules and with promises */
+let simState = { status: 'idle', result: null };
+async function loadSim() { try { simState = await (await fetch('/api/sim')).json(); } catch (e) {} }
+function simCard() {
+  const r = simState.result, busy = simState.status === 'running';
+  const head = `<div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('sim_title')}</p><button type="button" class="btn sm ghost" data-act="sim-run" ${busy ? 'disabled' : ''}>${t(busy ? 'sim_running' : 'sim_run')}</button></div>`;
+  if (!r) return `<div class="card">${head}<p class="mut mt8">${t(simState.status === 'error' ? 'sim_error' : 'sim_wait')}</p></div>`;
+  const c = r.classic, p = r.promises, keep = p.promised ? Math.round(100 * p.kept / p.promised) : null;
+  const num = v => dec((Math.round(v * 10) / 10).toString());
+  const row = (label, a, b, better, fmt = num) => {
+    const m = Math.max(a, b) || 1, d = a ? Math.round(100 * (b - a) / a) : 0;
+    const good = better === null ? '' : (b - a) * (better ? 1 : -1) > 0 ? 'ok' : b === a ? '' : 'bad';
+    return `<div class="simrow"><div class="between"><span>${label}</span>${d ? `<span class="badge ${good}">${d > 0 ? '+' : '−'}${Math.abs(d)}%</span>` : ''}</div>
+      <div class="simbar"><i style="width:${a / m * 100}%"></i><b>${fmt(a)}</b></div><div class="simbar ai"><i style="width:${b / m * 100}%"></i><b>${fmt(b)}</b></div></div>`;
+  };
+  return `<div class="card">${head}
+    <p class="mut" style="margin:4px 0 10px">${t('sim_note', { d: r.days, n: r.drivers })}</p>
+    <div class="row mt8" style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mut)"><span><i class="dot" style="background:color-mix(in srgb,var(--ink) 22%,transparent)"></i> ${t('sim_classic')}</span><span><i class="dot" style="background:var(--acc)"></i> ${t('sim_ai')}</span></div>
+    ${row(t('sim_dead'), c.dead_hours, p.dead_hours, false)}
+    ${row(t('sim_away'), c.away, p.away, false)}
+    ${row(t('sim_served'), c.served, p.served, true)}
+    ${row(t('sim_rev'), c.revenue, p.revenue, null, money)}
+    <p class="mut mt12">${keep != null ? t('sim_kept', { k: keep, n: num(p.promised) }) : ''}</p></div>`;
+}
 /* honest numbers about the learned parts, measured on data they did not see */
 function aiCard() {
   const o = S.opt || {}, cam = (camState.status || {}).report || {};
@@ -615,8 +639,10 @@ function adminView() {
     <div class="card stack"><p class="h3" style="margin:0">${t('demo_time')}</p>
       <div class="seg3">${[1, 10, 60].map(v => `<button type="button" class="${S.speed === v ? 'on' : ''}" data-speed="${v}">×${v}</button>`).join('')}</div>
       <div class="grid2"><button type="button" class="btn sm" data-act="jump">+15 ${t('min')}</button><button type="button" class="btn sm ghost" data-act="reset">${t('restart')}</button></div>
-      <button type="button" class="btn acc full" data-act="demo">${t('demo_prep')}</button></div>
+      <button type="button" class="btn acc full" data-act="demo">${t('demo_prep')}</button>
+      <div class="between" style="align-items:center"><span class="mut" style="font-size:14px">${t('live_sub')}</span><button type="button" class="tgl ${S.live ? 'on' : ''}" data-act="live" aria-pressed="${S.live}"><span></span>${t('live_yard')}</button></div></div>
     <div class="card"><p class="h3">${t('spot_type')}${s ? ' · <span style="color:var(--acc)">' + s.id + '</span>' : ''}</p>${s ? `<div class="opts four">${['regular', 'vip', 'staff', 'disabled'].map(v => `<button type="button" class="opt ${s.type === v ? 'on' : ''}" data-type="${v}">${t('t_' + v)}</button>`).join('')}</div>` : `<p class="mut">${t('tap_spot')}</p>`}</div>
+    ${simCard()}
     ${forecastCard()}
     ${aiCard()}
     <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('exp_title')}</p><span class="badge">${t('exp_total', { n: dec((Math.round(S.expected_arrivals * 10) / 10).toString()) })}</span></div><p class="mut" style="margin:2px 0 8px">${t('exp_sub')}</p>
@@ -707,7 +733,7 @@ const openMenu = on => {
 $('menuBtn').onclick = () => { haptic(); openMenu(true); };
 $('menuClose').onclick = $('scrim').onclick = () => openMenu(false);
 addEventListener('keydown', e => { if (e.key === 'Escape' && $('menu').classList.contains('on')) openMenu(false); });
-$('roleSeg').onclick = async e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; store.set('cu-role', role); sel = null; gateResult = null; if (role === 'guard') await camStatus(); applyChrome(); };
+$('roleSeg').onclick = async e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; store.set('cu-role', role); sel = null; pv = null; gateResult = null; if (role !== 'driver') await camStatus(); if (role === 'admin') await loadSim(); applyChrome(); };
 $('langSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; lang = b.dataset.lang; store.set('cu-lang', lang); applyChrome(); };
 $('themeSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; document.documentElement.dataset.theme = b.dataset.theme; store.set('cu-theme', b.dataset.theme); applyChrome(); };
 $('user').onchange = e => { userId = +e.target.value; store.set('cu-user', userId); sel = null; firstLoad = true; refresh(); };
@@ -777,6 +803,8 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'scan-in' || a === 'scan-out') { await scan(a === 'scan-in' ? 'enter' : 'exit'); return; }
   else if (a === 'topup') { await api('/api/topup', { user_id: userId, amount: 10 }); }
   else if (a === 'dyn') { await api('/api/admin/dynamic', { on: !S.dynamic }); }
+  else if (a === 'live') { await api('/api/admin/live', { on: !S.live }); }
+  else if (a === 'sim-run') { await api('/api/admin/sim'); await loadSim(); }
   else if (a === 'recompute') { const j = await api('/api/admin/recompute'); if (j.ok) toast(t('ev_recompute')); }
   else if (b.dataset.exit) { const j = await api('/api/gate/exit', { plate: b.dataset.exit }); if (j.ok) gateResult = { kind: 'exit', ...j.result }; }
   else if (a === 'register') {
@@ -795,5 +823,6 @@ $('panel').addEventListener('click', async e => {
   if (b.dataset.type) drawMap();
 });
 
-camStatus().then(() => { refresh(); setInterval(refresh, 1000); setInterval(() => { if (role === 'guard' && !(camState.status && camState.status.ready)) camStatus(); }, 4000); });
+camStatus().then(async () => { if (role === 'admin') await loadSim(); refresh(); setInterval(refresh, 1000);
+  setInterval(async () => { if (role === 'admin' && simState.status !== 'done') { await loadSim(); render(); } }, 4000); setInterval(() => { if (role === 'guard' && !(camState.status && camState.status.ready)) camStatus(); }, 4000); });
 }

@@ -15,6 +15,7 @@ import nlp
 import optimize
 import promises
 import search
+import simulate
 import uncertainty
 import vision
 from clock import SimClock
@@ -85,6 +86,49 @@ def recompute():
 
 
 recompute()
+SIM = {"status": "idle", "result": None, "error": None}     # day simulation: today's rules vs promises
+_row = conn.execute("SELECT v FROM settings WHERE k='sim'").fetchone()
+if _row:
+    SIM.update(status="done", result=json.loads(_row[0]))
+
+
+def start_simulation(days=3):
+    """Play simulated weekdays with both policies in the background (about 20 s of work);
+    the admin card shows the averages. Call with the lock held (reads the tariffs)."""
+    if SIM["status"] == "running":
+        return
+    SIM.update(status="running", error=None)
+    table, now = parking.tariffs(conn), clock.now()
+
+    def work():
+        try:
+            res = simulate.compare(models, table, now, days=days)
+            with lock:
+                conn.execute("INSERT OR REPLACE INTO settings VALUES ('sim', ?)", (json.dumps(res),))
+                conn.commit()
+            SIM.update(status="done", result=res)
+        except Exception as e:                       # the dashboard must keep working
+            SIM.update(status="error", error=str(e)[:200])
+    threading.Thread(target=work, daemon=True).start()
+
+
+def keep_simulation():
+    """A reset rebuilds the database; the finished comparison is still true, so save it again."""
+    if SIM["result"]:
+        conn.execute("INSERT OR REPLACE INTO settings VALUES ('sim', ?)", (json.dumps(SIM["result"]),))
+        conn.commit()
+
+
+if not SIM["result"] and __name__ == "__main__":
+    # wait until TensorFlow has loaded before spending the CPU on the simulation
+    threading.Timer(25, lambda: start_with_lock()).start()
+
+
+def start_with_lock():
+    with lock:
+        start_simulation()
+
+
 recogniser = vision.Recogniser()
 threading.Thread(target=recogniser.load, daemon=True).start()   # TensorFlow loads in the background
 
@@ -545,6 +589,7 @@ def api_reset():
         clock.reset()
         db.reset(conn, clock.now())
         recompute()
+        keep_simulation()
         save_clock(force=True)
     return jsonify({"ok": True})
 
@@ -596,10 +641,24 @@ def api_demo():
         db.reset(conn, now, seed_live=False)
         recompute()
         api_demo_state(now)
+        keep_simulation()
         db.log(conn, now, "demo")
         conn.commit()
         save_clock(force=True)
     return jsonify({"ok": True})
+
+
+@app.get("/api/sim")
+def api_sim():
+    """Proof of impact: the averages of the day simulation (today's rules vs promises)."""
+    return jsonify(SIM)
+
+
+@app.post("/api/admin/sim")
+def api_sim_run():
+    with lock:
+        start_simulation(days=int(body().get("days", 3)))
+    return jsonify({"ok": True, "status": SIM["status"]})
 
 
 @app.post("/api/admin/live")

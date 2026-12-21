@@ -87,7 +87,9 @@ def availability(world, now, my_types, times, rng, n=400, wait_min=5, lead_min=1
         the no-show chance reaches the release threshold;
       - promises already given claim their spots first, 15 minutes before their
         time (they have priority);
-      - other drivers keep arriving at the historical rate and take free spots.
+      - other drivers keep arriving at the historical rate and take free spots; a driver
+        who books "now" holds the spot for a while before arriving (0-30 min), so they
+        claim it that much earlier.
     world: spots {id: type}, parked [(spot, leave_sampler)],
            holds [(spot, p_come, arrive_sampler, stay_sampler, free_if_noshow)],
            promises [(T, types, p_come, stay_sampler)], rate(ts) per minute,
@@ -129,11 +131,12 @@ def availability(world, now, my_types, times, rng, n=400, wait_min=5, lead_min=1
             events.append((T - lead_min * 60, 0, "promise", i))
         for a, b, lam in buckets:
             for _ in range(rng.poisson(lam)):
-                events.append((a + rng.random() * (b - a), 1, "walkin", 0))
+                arrive = a + rng.random() * (b - a)
+                events.append((arrive - rng.random() * 30 * 60, 1, "walkin", arrive))
         for j, T in enumerate(times):
             events.append((T - lead_min * 60, 2, "ask", j))
         events.sort()
-        for claim, _, kind, i in events:
+        for claim, _, kind, i in events:          # i: promise/ask index, or a walk-in's arrival time
             if kind == "ask":
                 T = times[i]
                 best = min((heaps[t][0] for t in my_types if heaps.get(t)), default=None)
@@ -143,7 +146,7 @@ def availability(world, now, my_types, times, rng, n=400, wait_min=5, lead_min=1
             if kind == "walkin":
                 h = heaps.get("regular")
                 if h and h[0] <= claim:
-                    heapq.heapreplace(h, claim + world["walkin_stay"](rng, claim) * 60)
+                    heapq.heapreplace(h, i + world["walkin_stay"](rng, i) * 60)
                 continue
             T, types, p_come, stay_sampler = promises[i]
             cands = [t for t in types if heaps.get(t)]

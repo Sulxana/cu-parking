@@ -350,3 +350,12 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .soon text{fill:#fff;font-size:8.5px;font-weight:800;font-family:var(--font)}
 .soon.decl rect{fill:var(--ok)}
 .banner.warn{background:color-mix(in srgb,var(--amber) 20%,transparent);color:color-mix(in srgb,var(--amber) 45%,var(--ink))}
+
+/* ---------- day simulation: today's rules vs promises ---------- */
+.simrow{margin-top:12px}
+.simrow .between{align-items:center;font-size:14px;font-weight:600;color:var(--ink2)}
+.simbar{position:relative;height:24px;border-radius:8px;background:var(--soft);margin-top:5px;overflow:hidden}
+.simbar i{position:absolute;inset:0 auto 0 0;border-radius:8px;background:color-mix(in srgb,var(--ink) 22%,transparent);transition:width .6s var(--ease)}
+.simbar.ai i{background:var(--acc)}
+.simbar b{position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
+.simbar.ai b{color:#fff;mix-blend-mode:normal;text-shadow:0 1px 2px rgba(0,0,0,.25)}
