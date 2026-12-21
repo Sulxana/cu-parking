@@ -28,6 +28,7 @@ db.init(conn, clock.now())
 forecaster = ml.Forecaster()
 models = promises.Models()       # departure model + arrival rates for promises
 parser = nlp.Parser()
+NLP_CV = nlp.cross_validate()     # honest NLP accuracy: 5-fold cross-validation on the training phrases
 opt_report = {}
 CLOCK_SAVE_EVERY = 5      # real seconds between saves of the demo clock
 _clock_saved_at = 0.0
@@ -78,7 +79,8 @@ def recompute():
             opt_report = {**report, "day": day.strftime("%Y-%m-%d"), "mae": round(forecaster.mae, 2),
                           "trained_on": forecaster.n, "k": ml.K,
                           "stay_mae": round(models.stay.mae), "stay_base": round(models.stay.mae_base),
-                          "stay_n": models.stay.n, "stay_k": ml.StayModel.K}
+                          "stay_n": models.stay.n, "stay_k": ml.StayModel.K,
+                          "nlp_acc": round(NLP_CV[0], 3), "nlp_n": NLP_CV[1]}
     conn.commit()
 
 
@@ -267,63 +269,101 @@ def api_best():
 
 @app.post("/api/nlp")
 def api_nlp():
-    """NLP: understand a typed request and act on it."""
+    """NLP: understand a typed request and act on it (book now, promise, cancel, late, leave, ask)."""
     b = body()
-    text, uid = (b.get("text") or "").strip()[:200], int(b["user_id"])
+    text, uid = (b.get("text") or "").strip()[:200], int(b.get("user_id") or 0)
     with lock:
         now = clock.now()
+        parking.expire_holds(conn, now)
+        promises.tick(conn, now, models)
         intent, conf, top = parser.intent(text)
         slots = parser.slots(text, now)
         out = {"intent": intent, "confidence": round(conf, 2), "top": top, "slots": slots, "ok": True}
         user = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-        mine = conn.execute("SELECT * FROM bookings WHERE user_id=? AND status IN ('hold','parked')", (uid,)).fetchone()
+        mine = conn.execute("SELECT * FROM bookings WHERE user_id=? AND status IN ('hold','parked','promise')",
+                            (uid,)).fetchone()
         try:
+            if not user:
+                raise parking.ParkingError("not_found")
             if conf < 0.7 or not text:
                 out.update(reply="nlp_unknown")
             elif intent == "other":
                 out.update(reply="nlp_other")
             elif intent == "book":
-                eta = slots.get("eta")
-                if slots.get("day") or (eta is not None and eta > 60):
-                    out.update(reply="nlp_too_far", params={"max": 60})
-                else:
-                    spot = slots.get("spot")
-                    if not spot:
-                        rows = conn.execute("SELECT * FROM spots").fetchall()
-                        spots = [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
-                                  "pts": json.loads(r["pts"])} for r in rows]
-                        busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
-                        zone, avoid = slots.get("zone"), slots.get("avoid_zone")
-                        ranked = search.best_spots(spots, {s["id"] for s in spots} - busy,
-                                                   lambda s: parking.can_use(user, s) and (not zone or s["zone"] == zone)
-                                                   and s["zone"] != avoid, limit=1)
-                        if not ranked:
-                            raise parking.ParkingError("lot_full")
-                        spot = ranked[0]["spot"]
-                    parking.book(conn, now, uid, spot, eta if eta and eta > 0 else None)
-                    out.update(reply="nlp_booked", params={"spot": spot, "eta": eta if eta and eta > 0 else None})
+                out.update(nlp_book(now, uid, user, slots))
             elif intent == "cancel":
-                # cancelling costs money and loses the spot: ask first, the driver confirms with a button
+                # cancelling costs money (or gives up a promise): ask first, the driver confirms with a button
                 if mine and mine["status"] == "hold":
                     out.update(reply="nlp_cancel_confirm", params={"spot": mine["spot_id"]}, confirm="cancel")
+                elif mine and mine["status"] == "promise":
+                    out.update(reply="nlp_cancel_promise_confirm", params={"t": mine["eta_at"]}, confirm="cancel")
                 else:
                     out.update(ok=False, reply="e_no_hold")
+            elif intent == "late":
+                if slots.get("at"):
+                    minutes = max(1, round((slots["at"] - max(mine["eta_at"] or now, now)) / 60)) if mine else 10
+                else:
+                    minutes = slots.get("eta") or 10
+                res = parking.update_eta(conn, now, uid, minutes)
+                out.update(reply="nlp_late", params={"t": res["eta"]})
+            elif intent == "leave":
+                ts = slots.get("at") or (now + slots["eta"] * 60 if slots.get("eta") else None)
+                if ts is None:
+                    out.update(reply="nlp_leave_when")
+                else:
+                    parking.declare_leave(conn, now, uid, ts)
+                    out.update(reply="nlp_leave", params={"t": ts})
             elif intent == "status":
-                if mine:
+                if mine and mine["status"] == "promise":
+                    out.update(reply="nlp_status_promise",
+                               params={"t": mine["eta_at"], "a": mine["eta_at"] - promises.LEAD_MIN * 60})
+                elif mine:
                     out.update(reply="nlp_status_" + mine["status"], params={"spot": mine["spot_id"]})
                 else:
                     out.update(reply="nlp_status_none")
             elif intent == "price":
                 out.update(reply="nlp_price", params={"p": round(parking.price_at(conn)(now), 2)})
             elif intent == "free":
-                busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
-                n = sum(1 for r in conn.execute("SELECT * FROM spots") if r["id"] not in busy and parking.can_use(user, r))
-                out.update(reply="nlp_free", params={"n": n})
+                types = promises.allowed_types(user)
+                out.update(reply="nlp_free", params={"n": len(promises._free_spots(conn, types))})
         except parking.ParkingError as e:
-            out.update(ok=False, reply="e_" + e.code)
+            conn.rollback()
+            out.update(ok=False, reply="e_" + e.code, params=e.data)
         db.log(conn, now, "nlp", text=text, intent=intent)
         conn.commit()
     return jsonify(out)
+
+
+def nlp_book(now, uid, user, slots):
+    """'Book' by text. Soon and a spot free -> a normal booking now (A* picks the spot, the zone the
+    driver asked for or avoided is respected). Later, or the yard is full -> a promise, if the chance
+    is high enough; otherwise the nearest safe time is offered, with a button."""
+    eta, day, at = slots.get("eta"), slots.get("day"), slots.get("at")
+    when = at or (now + eta * 60 if eta is not None else None)
+    types = promises.allowed_types(user)
+    free = promises._free_spots(conn, types)
+    if day or (eta is not None and eta > 60) or not free:
+        if when is None:
+            return {"reply": "nlp_full_when"}
+        q = promises.quote(conn, now, models, uid, when)
+        if q["ok"]:
+            res = promises.create(conn, now, models, uid, q["t"])
+            return {"reply": "nlp_promised", "params": {"t": res["t"], "p": res["p"]}}
+        alt = q["nearest"]
+        if alt:
+            return {"ok": False, "reply": "nlp_promise_low", "confirm": "promise_alt",
+                    "params": {"t": q["t"], "p": q["p"], "alt_t": alt["t"], "alt_p": alt["p"]}}
+        return {"ok": False, "reply": "nlp_promise_none", "params": {"t": q["t"], "p": q["p"]}}
+    spot = slots.get("spot")
+    if not spot:
+        zone, avoid = slots.get("zone"), slots.get("avoid_zone")
+        ranked = search.best_spots(spot_dicts(), set(free),
+                                   lambda s: (not zone or s["zone"] == zone) and s["zone"] != avoid, limit=1)
+        if not ranked:
+            raise parking.ParkingError("lot_full")
+        spot = ranked[0]["spot"]
+    parking.book(conn, now, uid, spot, eta if eta and eta > 0 else None)
+    return {"reply": "nlp_booked", "params": {"spot": spot, "eta": eta if eta and eta > 0 else None}}
 
 
 @app.post("/api/book")

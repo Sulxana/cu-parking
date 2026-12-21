@@ -34,27 +34,52 @@ EXAMPLES = {
         "20 წუთში მოვალ", "ნახევარ საათში მოვალ", "ათ წუთში ვიქნები", "მალე მოვალ ადგილი დამიტოვე",
         "10-ზე მოვალ", "ორ საათში მოვალ", "ხვალ 10-ზე დამიჯავშნე", "ხვალ დილით ადგილი მჭირდება",
         "i'll be there in 10 minutes", "i'm coming in 20 min", "book tomorrow at 9", "save me a spot",
+        "11-ზე მოვალ", "ხვალ 9-ზე მოვალ", "11 საათზე ვიქნები", "ადგილი მინდა 12:30-ზე", "დამპირდი ადგილს 11-ზე",
+        "promise me a spot at 11", "i'll come at 11", "i need a place tomorrow morning", "i will arrive at 12:30",
+        "ადგილი მომიძებნე", "სადმე დამაყენე", "დაჯავშნა მინდა ახლავე", "ერთი ადგილი გთხოვ", "დავჯავშნი ადგილს",
+        "can i get a spot", "get me a parking place", "i'm on my way, hold a spot", "booking please",
     ],
     "cancel": [
         "გააუქმე ჯავშანი", "აღარ მჭირდება", "ჯავშნის გაუქმება", "გააუქმე", "ვეღარ მოვალ",
         "მოხსენი ჯავშანი", "ჯავშანი აღარ მინდა", "აღარ მოვდივარ", "გეგმები შემეცვალა", "ჯავშანს ვაუქმებ",
         "cancel my booking", "cancel", "i don't need it anymore", "i can't come", "remove my reservation",
         "i changed my mind", "don't hold my spot",
+        "არ ვჭირდები ადგილი", "გადავიფიქრე", "ჯავშანი წაშალე", "აღარ ვაპირებ მოსვლას", "გააუქმე დაპირება",
+        "delete my booking", "never mind, cancel it", "i won't make it today",
     ],
     "status": [
         "სად არის ჩემი ადგილი", "რომელი ადგილი მაქვს", "ჩემი ჯავშანი", "რამდენი დამიჯდა",
         "რა ხდება ჩემს ჯავშანზე", "რამდენი ვიხდი ახლა", "ჩემი მანქანა სად დგას", "სად დგას ჩემი მანქანა",
         "where is my spot", "my booking", "what is my spot", "how much have i paid", "status", "where is my car",
+        "რომელ ადგილზე ვდგავარ", "ჩემი დაპირება რა მდგომარეობაშია", "რამდენი დამერიცხა", "ჯერ რამდენს ვიხდი",
+        "which spot did i get", "how much do i owe", "what about my promise",
     ],
     "price": [
         "რა ღირს", "რამდენია ფასი", "ფასი ახლა", "როდის არის იაფი", "ტარიფი რა არის",
         "რამდენი ღირს საათი", "იაფი დრო როდისაა",
         "how much is it", "what is the price", "price now", "when is it cheaper", "what does an hour cost",
+        "რა ღირს ერთი საათი", "ძვირია ახლა?", "საღამოს რამდენია", "ტარიფები მითხარი",
+        "is it expensive now", "evening price", "tell me the tariffs",
     ],
     "free": [
         "რამდენი ადგილია თავისუფალი", "არის თავისუფალი ადგილი", "თავისუფალი ადგილები",
         "სად არის თავისუფალი", "დაკავებულია ყველაფერი?", "სად დავაყენო მანქანა", "სად შემიძლია დავაყენო",
         "how many free spots", "is there a free spot", "free places", "is the lot full", "where can i park",
+        "ცარიელი ადგილი თუ არის", "ეზოში ადგილი არის?", "სავსეა ეზო?", "რამდენი ადგილი დარჩა",
+        "any free space", "how full is the yard", "are there spaces left",
+    ],
+    "late": [
+        "10 წუთით ვაგვიანებ", "ვაგვიანებ", "ცოტა დავაგვიანებ", "საცობში ვარ, დავაგვიანებ", "15 წუთით გვიან მოვალ",
+        "გზაში ვარ, ცოტა მაგვიანდება", "ნახევარი საათით დავაგვიანებ", "მაგვიანდება", "დამაგვიანდება 20 წუთი",
+        "გვიან მოვალ", "ცოტა გვიან ვიქნები",
+        "i'm late", "running 10 minutes late", "i'll be late", "stuck in traffic", "i'm 15 min late",
+        "delayed by 20 minutes", "i will be a bit late", "late by half an hour",
+    ],
+    "leave": [
+        "14:00-მდე ვრჩები", "14:00-ზე წავალ", "ორ საათში წავალ", "ორ საათს დავრჩები", "ლექციის მერე წავალ",
+        "მალე წავალ", "15:30-ზე გავალ", "ერთ საათში გავდივარ", "სამ საათს ვიქნები", "საღამომდე ვრჩები",
+        "i'll leave at 2", "i'm staying until 14:00", "leaving in an hour", "i will stay two hours",
+        "i'm leaving at 15:30", "i stay until the evening", "i'll go after the lecture",
     ],
     # Out of scope: without this class Naive Bayes must pick one of the five intents, and it did so
     # with ~100% confidence ("გამარჯობა" became "cancel" and cancelled the booking).
@@ -78,14 +103,39 @@ ZONES = {
 NEAR_WORDS = ["შესასვლელ", "ახლოს", "entrance", "near the door", "closest", "საუკეთესო", "best"]
 
 
+def _train(texts, labels):
+    vec = CountVectorizer(analyzer="char_wb", ngram_range=(2, 4), lowercase=True)
+    return vec, MultinomialNB(alpha=0.1).fit(vec.fit_transform(texts), labels)     # alpha chosen by cross-validation
+
+
+def cross_validate(k=5, seed=0):
+    """Honest accuracy: train on 4/5 of the phrases, test on the 1/5 it never saw, five times
+    (stratified, so every intent is in every fold). Returns (accuracy, number of phrases)."""
+    import random
+    rnd = random.Random(seed)
+    folds = [[] for _ in range(k)]
+    for intent, examples in EXAMPLES.items():
+        ex = list(examples)
+        rnd.shuffle(ex)
+        for i, text in enumerate(ex):
+            folds[i % k].append((text, intent))
+    right = total = 0
+    for i in range(k):
+        train = [x for j, f in enumerate(folds) if j != i for x in f]
+        vec, clf = _train([t for t, _ in train], [y for _, y in train])
+        pred = clf.predict(vec.transform([t for t, _ in folds[i]]))
+        right += sum(p == y for p, (_, y) in zip(pred, folds[i]))
+        total += len(folds[i])
+    return right / total, total
+
+
 class Parser:
     def __init__(self):
         texts, labels = [], []
         for intent, examples in EXAMPLES.items():
             texts += examples
             labels += [intent] * len(examples)
-        self.vec = CountVectorizer(analyzer="char_wb", ngram_range=(2, 4), lowercase=True)
-        self.clf = MultinomialNB(alpha=0.3).fit(self.vec.fit_transform(texts), labels)
+        self.vec, self.clf = _train(texts, labels)
 
     def intent(self, text):
         probs = self.clf.predict_proba(self.vec.transform([text]))[0]

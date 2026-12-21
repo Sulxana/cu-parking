@@ -176,7 +176,10 @@ def test_nlp_is_safe_with_chat_time_and_negation(c):
     assert p.intent("გამარჯობა")[0] == "other" and p.intent("hello")[0] == "other"
     assert p.intent("ორ საათში მოვალ")[0] == "book"           # "I'll come in two hours" is not "cancel"
     assert c.post("/api/nlp", json={"user_id": 1, "text": "გამარჯობა"}).get_json()["reply"] == "nlp_other"
-    assert c.post("/api/nlp", json={"user_id": 1, "text": "დამიჯავშნე ხვალ 10-ზე"}).get_json()["reply"] == "nlp_too_far"
+    # "tomorrow" is now a promise (or an honest "too unlikely, but this time works")
+    assert c.post("/api/nlp", json={"user_id": 1, "text": "დამიჯავშნე ხვალ 10-ზე"}).get_json()["reply"] in (
+        "nlp_promised", "nlp_promise_low", "nlp_promise_none")
+    c.post("/api/cancel", json={"user_id": 1})
     now = A.clock.now()
     from datetime import datetime
     past = datetime.fromtimestamp(now - 2 * 3600).strftime("%H:%M")
@@ -380,3 +383,19 @@ def test_knowledge_explains_a_refused_promise():
     assert not ok and kb.why_not("can_promise") == ["chance_high_enough"]
     ok, kb = knowledge.decide_release(True, False, True)
     assert ok and [r for _, r, _ in kb.why("release_held_spot")] == ["P3"]
+
+
+def test_nlp_promise_late_and_leave_by_text(c):
+    """In the full demo yard Nino writes "11-ზე მოვალ": a promise; then "10 წუთით ვაგვიანებ" moves it."""
+    c.post("/api/admin/demo", json={})
+    c.post("/api/admin/clock", json={"speed": 1})
+    c.post("/api/admin/clock", json={"jump": 12})
+    r = c.post("/api/nlp", json={"user_id": 2, "text": "11-ზე მოვალ"}).get_json()
+    assert r["reply"] == "nlp_promised" and r["params"]["p"] >= promises.THRESHOLD
+    t0 = r["params"]["t"]
+    r = c.post("/api/nlp", json={"user_id": 2, "text": "10 წუთით ვაგვიანებ"}).get_json()
+    assert r["reply"] == "nlp_late" and r["params"]["t"] == pytest.approx(t0 + 600, abs=1)
+    assert c.post("/api/nlp", json={"user_id": 2, "text": "სად არის ჩემი ადგილი"}).get_json()["reply"] == "nlp_status_promise"
+    r = c.post("/api/nlp", json={"user_id": 4, "text": "14:00-მდე ვრჩები"}).get_json()     # Ana is parked
+    assert r["reply"] == "nlp_leave"
+    assert nlp.cross_validate()[0] > 0.6                                                  # honest accuracy on unseen phrases

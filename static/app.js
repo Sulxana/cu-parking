@@ -464,9 +464,11 @@ function estimate(etaMin) {
   return { total: hold + S.park_price * hours, hours: Math.round(hours * 10) / 10 };
 }
 function chatText(r) {
-  const p = r.params || {};
+  if (r.reply === 'nlp_price') return t('nlp_price', { p: money((r.params || {}).p) });
+  const p = { ...(r.params || {}) };
+  for (const k of ['t', 'a', 'alt_t']) if (p[k]) p[k] = hm(p[k]);          // times
+  for (const k of ['p', 'alt_p']) if (typeof p[k] === 'number') p[k] = pctTxt(p[k]);   // chances
   if (r.reply === 'nlp_booked' && p.eta) return t('nlp_booked_eta', p);
-  if (r.reply === 'nlp_price') return t('nlp_price', { p: money(p.p) });
   return I18N[lang][r.reply] ? t(r.reply, p) : t('e_generic');
 }
 async function ask(text) {
