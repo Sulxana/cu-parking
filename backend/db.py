@@ -18,11 +18,21 @@ CREATE TABLE IF NOT EXISTS bookings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER, plate TEXT, spot_id TEXT,
     created_by TEXT,          -- app | guard | history (simulated past bookings)
-    status TEXT,              -- hold | parked | done | cancelled | expired
-    created_at REAL, eta_at REAL, base_rate REAL,
+    status TEXT,              -- promise | hold | parked | done | cancelled | expired | released | failed
+    created_at REAL, eta_at REAL, base_rate REAL,   -- created_at: start of the paid hold
     arrived_at REAL, left_at REAL,
     hold_cost REAL DEFAULT 0, park_cost REAL DEFAULT 0,
-    guest_name TEXT, free INTEGER DEFAULT 0);
+    guest_name TEXT, free INTEGER DEFAULT 0,
+    role TEXT,                -- driver's role at booking time (student, staff, vip, guest)
+    kind TEXT DEFAULT 'now',  -- now: a spot from this moment | promise: a spot at the arrival time
+    promised_at REAL,         -- when the promise was given
+    p_accept REAL,            -- chance of a spot when the promise was given
+    risk REAL,                -- latest chance (the promise is watched until it gets a spot)
+    locked_rate REAL,         -- parking price of the arrival hour, fixed by the promise
+    converted_at REAL,        -- when the promise got its spot and became a hold
+    compensation REAL DEFAULT 0,
+    leave_at REAL,            -- departure time the driver declared (optional)
+    released_at REAL);        -- a late no-show's spot handed to a waiting promise
 CREATE TABLE IF NOT EXISTS tariffs (
     id INTEGER PRIMARY KEY, start_h INTEGER, end_h INTEGER, price REAL, label TEXT);
 CREATE TABLE IF NOT EXISTS events (
@@ -32,7 +42,7 @@ CREATE TABLE IF NOT EXISTS prices (      -- hourly prices chosen by ML + Optimiz
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 """
 
-SCHEMA_VERSION = 6   # bump when the schema or demo users change: the demo database is rebuilt
+SCHEMA_VERSION = 7   # bump when the schema or demo users change: the demo database is rebuilt
 
 DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
     (1, "გიორგი", "student", "AA-001-AA", 0, 20.0),
@@ -66,6 +76,7 @@ def reset(conn, now):
     conn.executescript("DROP TABLE IF EXISTS spots; DROP TABLE IF EXISTS users;"
                        "DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS tariffs;"
                        "DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS occupancy;"
+                       "DROP TABLE IF EXISTS visits; DROP TABLE IF EXISTS attempts;"
                        "DROP TABLE IF EXISTS prices; DROP TABLE IF EXISTS settings;")
     conn.executescript(SCHEMA)
     for s in build_spots():

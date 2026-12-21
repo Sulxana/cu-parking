@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 
+import numpy as np
 import pytest
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -234,3 +235,124 @@ def test_barrier_camera_watches_then_opens_once(c, monkeypatch):
     assert act["gate"]["open"] is True
     out = c.post("/api/camera", json={"image": "x", "gate": "exit", "act": True}).get_json()
     assert out["gate"]["kind"] == "exit" and out["gate"]["open"] is True
+
+
+# ---------------- promises (a spot at the arrival time) ----------------
+
+import ml  # noqa: E402
+import promises  # noqa: E402
+
+
+def fill_lot(c):
+    """Guests take every spot a student may use (the accessible spot stays for drivers with that status)."""
+    for i in range(60):
+        r = c.post("/api/guard/register", json={"plate": f"GX-{i:03d}-GX", "name": "g"}).get_json()
+        if not r["ok"]:
+            break
+    s = c.get("/api/state?user_id=1").get_json()
+    assert s["free_for_me"] == 0
+
+
+def insert_promise(t, user_id=2, plate="BB-002-BB"):
+    """An accepted promise, written directly (to test what happens to it later)."""
+    A.conn.execute("INSERT INTO bookings (user_id, plate, created_by, status, created_at, eta_at, base_rate, role, kind,"
+                   " promised_at, p_accept, risk, locked_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (user_id, plate, "app", "promise", A.clock.now(), t, 0, "student", "promise", A.clock.now(), .95, .95, 2.0))
+    A.conn.commit()
+
+
+def test_departure_model_learns_lecture_blocks_and_roles():
+    m = A.models.stay
+    assert m.mae < m.mae_base                       # better than always saying "the usual stay"
+    from datetime import datetime
+    day = datetime.now().replace(hour=8, minute=50, second=0, microsecond=0).timestamp()
+    staff, student = np.median(m.pool(day, "staff")), np.median(m.pool(day, "student"))
+    assert staff > student + 120                     # a working day vs. one to three lectures
+
+
+def test_promise_quote_curve_and_alternative(c):
+    q = c.post("/api/promise/quote", json={"user_id": 1, "in": 40}).get_json()["result"]
+    assert 0 <= q["p"] <= 1 and len(q["curve"]) > 5 and q["theta"] == promises.THRESHOLD
+    assert all(q["curve"][i]["t"] < q["curve"][i + 1]["t"] for i in range(len(q["curve"]) - 1))
+    if q["nearest"]:
+        assert q["nearest"]["p"] >= q["theta"]
+
+
+def test_promise_is_given_then_gets_a_spot_15_min_before(c):
+    r = c.post("/api/promise", json={"user_id": 1, "in": 40}).get_json()
+    assert r["ok"], r
+    my = c.get("/api/state?user_id=1").get_json()["my"]
+    assert my["status"] == "promise" and my["spot_id"] is None
+    # one active booking or promise per driver
+    assert c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]}).get_json()["error"] == "one_booking"
+    c.post("/api/admin/clock", json={"jump": 26})          # 40 - 26 = 14 minutes before the arrival time
+    my = c.get("/api/state?user_id=1").get_json()["my"]
+    assert my["status"] == "hold" and my["spot_id"] and my["converted_at"]
+    gate = c.post("/api/gate/enter", json={"plate": "AA-001-AA"}).get_json()["result"]
+    assert gate["open"] and gate["spot"] == my["spot_id"]
+
+
+def test_promise_refused_when_lot_stays_full(c):
+    fill_lot(c)
+    q = c.post("/api/promise/quote", json={"user_id": 1, "in": 20}).get_json()["result"]
+    r = c.post("/api/promise", json={"user_id": 1, "in": 20}).get_json()
+    assert (r["ok"] and q["p"] >= q["theta"]) or (not r["ok"] and r["error"] in ("low_chance", "promises_full"))
+
+
+def test_waiting_promise_takes_a_late_no_show_spot(c):
+    fill_lot(c)
+    # Luka (unreliable) booked a spot 40 minutes ago and said he would come in 10: almost surely a no-show
+    now = A.clock.now()
+    spot = A.conn.execute("SELECT b.spot_id FROM bookings b JOIN spots s ON s.id=b.spot_id WHERE b.status='parked'"
+                          " AND b.created_by='guard' AND s.type='regular' LIMIT 1").fetchone()[0]
+    A.conn.execute("DELETE FROM bookings WHERE spot_id=? AND status='parked'", (spot,))
+    A.conn.execute("UPDATE users SET balance=15 WHERE id=6")
+    A.conn.commit()
+    import parking as P
+    P.book(A.conn, now - 40 * 60, 6, spot, 10)
+    insert_promise(now + 10 * 60)                           # Nino's promise is due (assigned 15 min before)
+    s = c.get("/api/state?user_id=2").get_json()
+    assert s["my"]["status"] == "hold" and s["my"]["spot_id"] == spot
+    luka = A.conn.execute("SELECT status, hold_cost FROM bookings WHERE user_id=6 ORDER BY id DESC LIMIT 1").fetchone()
+    assert luka["status"] == "released" and luka["hold_cost"] > 0
+    # Luka still comes: the lot is full, so the gate explains it stays closed (rule G7 needs a free spot)
+    r = c.post("/api/gate/enter", json={"plate": "LL-006-LL"}).get_json()["result"]
+    assert not r["open"] and r["reason"] == "released"
+
+
+def test_failed_promise_is_compensated(c):
+    fill_lot(c)
+    before = [u for u in c.get("/api/state").get_json()["users"] if u["id"] == 2][0]["balance"]
+    insert_promise(A.clock.now() + 5 * 60)
+    c.post("/api/admin/clock", json={"jump": 25})           # past T + 15 minutes with no spot
+    s = c.get("/api/state?user_id=2").get_json()
+    assert s["my"]["status"] == "failed" and s["my"]["compensation"] == promises.COMPENSATION
+    after = [u for u in s["users"] if u["id"] == 2][0]["balance"]
+    assert after == pytest.approx(before + promises.COMPENSATION)
+
+
+def test_promise_fixes_the_arrival_hour_price(c):
+    import parking as P
+    t = A.clock.now() + 3600
+    b = {"kind": "promise", "locked_rate": 1.23, "eta_at": t}
+    fn = P.booking_price(A.conn, b)
+    assert fn(t) == 1.23 and fn(t + 2 * 3600) == P.price_at(A.conn)(t + 2 * 3600)
+
+
+def test_late_and_leave_time_updates(c):
+    c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0], "eta": 10})
+    eta0 = c.get("/api/state?user_id=1").get_json()["my"]["eta_at"]
+    assert c.post("/api/eta", json={"user_id": 1, "minutes": 15}).get_json()["ok"]
+    assert c.get("/api/state?user_id=1").get_json()["my"]["eta_at"] == pytest.approx(eta0 + 15 * 60, abs=2)
+    c.post("/api/gate/enter", json={"plate": "AA-001-AA"})
+    r = c.post("/api/leave", json={"user_id": 1, "in": 90}).get_json()
+    assert r["ok"]
+    my = c.get("/api/state?user_id=1").get_json()["my"]
+    assert my["leave_pred"]["declared"] and my["leave_at"]
+
+
+def test_knowledge_explains_a_refused_promise():
+    ok, kb = knowledge.decide_promise(False, True, True, True, True)
+    assert not ok and kb.why_not("can_promise") == ["chance_high_enough"]
+    ok, kb = knowledge.decide_release(True, False, True)
+    assert ok and [r for _, r, _ in kb.why("release_held_spot")] == ["P3"]

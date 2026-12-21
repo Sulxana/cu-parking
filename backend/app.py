@@ -13,6 +13,7 @@ import pricing
 import ml
 import nlp
 import optimize
+import promises
 import search
 import uncertainty
 import vision
@@ -25,6 +26,7 @@ conn = db.connect()
 lock = threading.Lock()
 db.init(conn, clock.now())
 forecaster = ml.Forecaster()
+models = promises.Models()       # departure model + arrival rates for promises
 parser = nlp.Parser()
 opt_report = {}
 CLOCK_SAVE_EVERY = 5      # real seconds between saves of the demo clock
@@ -62,6 +64,7 @@ def recompute():
     global opt_report
     from datetime import timedelta
     forecaster.fit([dict(r) for r in conn.execute("SELECT * FROM occupancy")])
+    models.fit(conn)
     table = parking.tariffs(conn)
     today = datetime.fromtimestamp(clock.now()).replace(hour=0, minute=0, second=0, microsecond=0)
     conn.execute("DELETE FROM prices")
@@ -73,7 +76,9 @@ def recompute():
             conn.execute("INSERT INTO prices VALUES (?,?,?,?,?)", (day.strftime("%Y-%m-%d"), f["hour"], b, p, f["busy"]))
         if day != today:
             opt_report = {**report, "day": day.strftime("%Y-%m-%d"), "mae": round(forecaster.mae, 2),
-                          "trained_on": forecaster.n, "k": ml.K}
+                          "trained_on": forecaster.n, "k": ml.K,
+                          "stay_mae": round(models.stay.mae), "stay_base": round(models.stay.mae_base),
+                          "stay_n": models.stay.n, "stay_k": ml.StayModel.K}
     conn.commit()
 
 
@@ -94,6 +99,7 @@ def state(user_id):
     now = clock.now()
     save_clock()
     parking.expire_holds(conn, now)
+    promises.tick(conn, now, models)          # promises get their spots / are watched / fail
     tariffs = parking.tariffs(conn)
     load = parking.load(conn)
     price_at = parking.price_at(conn)
@@ -121,11 +127,18 @@ def state(user_id):
                 my["mult"] = pricing.hold_mult(int(mins))
             elif r["status"] == "parked":
                 my["live_minutes"] = int((now - r["arrived_at"]) / 60)
-                my["live_cost"] = 0.0 if r["free"] else pricing.park_cost(price_at, r["arrived_at"], now)
-                my["price_now"] = price
+                price_fn = parking.booking_price(conn, r)
+                my["live_cost"] = 0.0 if r["free"] else pricing.park_cost(price_fn, r["arrived_at"], now)
+                my["price_now"] = price_fn(now)
+                pool = models.pool(r["id"], r["arrived_at"], r["role"] or "student", r["user_id"])
+                my["leave_pred"] = models.stay.predict_leave(pool, r["arrived_at"], now, r["leave_at"])
+            elif r["status"] == "promise":
+                my["assign_at"] = r["eta_at"] - promises.LEAD_MIN * 60
+                my["minutes_to_assign"] = max(0, int((my["assign_at"] - now) / 60))
     d0 = day_start(now)
-    revenue = conn.execute("SELECT COALESCE(SUM(hold_cost+park_cost),0) FROM bookings "
-                           "WHERE status IN ('done','cancelled','expired') AND left_at>=?", (d0,)).fetchone()[0]
+    revenue = conn.execute("SELECT COALESCE(SUM(hold_cost+park_cost-compensation),0) FROM bookings "
+                           "WHERE status IN ('done','cancelled','expired','released','failed') AND left_at>=?",
+                           (d0,)).fetchone()[0]
     arrivals = [dict(r) for r in conn.execute(
         "SELECT plate, spot_id, eta_at, arrived_at, created_by, guest_name FROM bookings "
         "WHERE arrived_at IS NOT NULL AND arrived_at>=? ORDER BY arrived_at DESC LIMIT 15", (d0,))]
@@ -158,7 +171,27 @@ def state(user_id):
     counts = {"free": sum(s["status"] == "free" for s in spots),
               "hold": sum(s["status"] == "hold" for s in spots),
               "parked": sum(s["status"] == "parked" for s in spots)}
+    # promises: the waiting ones (with their current chance) and the predicted departures of parked cars
+    names = {u["id"]: u["name"] for u in conn.execute("SELECT id, name FROM users")}
+    plist = [{"plate": b["plate"], "name": names.get(b["user_id"]), "t": b["eta_at"], "p": b["p_accept"],
+              "risk": b["risk"], "status": b["status"], "spot": b["spot_id"], "made": b["promised_at"]}
+             for b in conn.execute("SELECT * FROM bookings WHERE kind='promise' AND (status='promise' OR "
+                                   "(status IN ('hold','parked','failed','done') AND promised_at>=?)) ORDER BY eta_at",
+                                   (d0,))]
+    preds = promises.predictions(conn, now, models)
+    for s in spots:
+        p = preds.get(s["id"]) if s["status"] == "parked" else None
+        s["leave"] = round(p["median"]) if p else None
+        s["leave_declared"] = bool(p and p["declared"])
+    free_for_me = None
+    if user_id:
+        u = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if u:
+            types = promises.allowed_types(u)
+            free_for_me = sum(1 for s in spots if s["status"] == "free" and s["type"] in types)
     return {"now": now, "speed": clock.speed, "load": load, "park_price": price,
+            "promises": plist, "free_for_me": free_for_me, "theta": promises.threshold(conn),
+            "lead_min": promises.LEAD_MIN, "grace_min": promises.GRACE_MIN,
             "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
             "spots": spots, "tariffs": tariffs, "my": my, "counts": counts,
             "revenue": revenue, "arrivals": arrivals, "events": events,
@@ -173,10 +206,16 @@ def state(user_id):
 
 
 def run(fn, *args):
+    """Do one action under the lock. Promises are brought up to date first; if the action is
+    refused, nothing it started is kept (rollback)."""
     with lock:
+        now = clock.now()
+        parking.expire_holds(conn, now)
+        promises.tick(conn, now, models)
         try:
-            return jsonify({"ok": True, "result": fn(conn, clock.now(), *args)})
+            return jsonify({"ok": True, "result": fn(conn, now, *args)})
         except parking.ParkingError as e:
+            conn.rollback()
             return jsonify({"ok": False, "error": e.code, **e.data}), 400
 
 
@@ -285,7 +324,62 @@ def api_book():
 
 @app.post("/api/cancel")
 def api_cancel():
-    return run(parking.cancel, int(body()["user_id"]))
+    """Cancel the driver's promise (free) or their booking (the hold rules apply)."""
+    uid = int(body()["user_id"])
+
+    def cancel(conn, now):
+        if conn.execute("SELECT 1 FROM bookings WHERE user_id=? AND status='promise'", (uid,)).fetchone():
+            return promises.cancel(conn, now, uid)
+        return parking.cancel(conn, now, uid)
+    return run(cancel)
+
+
+def when(b, now):
+    """Arrival time of a request: 't' (timestamp), 'in' (minutes from now) or 'hhmm' with 'day' (0 today, 1 tomorrow)."""
+    from datetime import timedelta
+    if b.get("t"):
+        return float(b["t"])
+    if b.get("in") is not None:
+        return now + float(b["in"]) * 60
+    if b.get("hhmm"):
+        h, m = (int(x) for x in str(b["hhmm"]).split(":"))
+        d = datetime.fromtimestamp(now).replace(hour=h % 24, minute=m % 60, second=0, microsecond=0)
+        return (d + timedelta(days=int(b.get("day") or 0))).timestamp()
+    raise parking.ParkingError("bad_time")
+
+
+@app.post("/api/promise/quote")
+def api_promise_quote():
+    """Uncertainty + ML + Optimization: the chance of a spot at the asked time, the curve, alternatives."""
+    b = body()
+    return run(lambda c, now: promises.quote(c, now, models, int(b["user_id"]), when(b, now)))
+
+
+@app.post("/api/promise")
+def api_promise():
+    """Knowledge: give the promise if the chance is high enough and the rules allow it."""
+    b = body()
+    return run(lambda c, now: promises.create(c, now, models, int(b["user_id"]), when(b, now)))
+
+
+@app.post("/api/promise/move")
+def api_promise_move():
+    b = body()
+    return run(lambda c, now: promises.move(c, now, models, int(b["user_id"]), when(b, now)))
+
+
+@app.post("/api/eta")
+def api_eta():
+    """'I'm running N minutes late'."""
+    b = body()
+    return run(parking.update_eta, int(b["user_id"]), int(b.get("minutes", 10)))
+
+
+@app.post("/api/leave")
+def api_leave():
+    """'I'll stay until HH:MM' (optional)."""
+    b = body()
+    return run(lambda c, now: parking.declare_leave(c, now, int(b["user_id"]), when(b, now)))
 
 
 @app.post("/api/gate/enter")
@@ -384,10 +478,14 @@ def api_spot_type():
 @app.post("/api/admin/tariffs")
 def api_tariffs():
     with lock:
-        for t in body().get("tariffs", []):
-            conn.execute("UPDATE tariffs SET price=? WHERE id=?", (float(t["price"]), int(t["id"])))
+        rows = [(round(float(t["price"]), 2), int(t["id"])) for t in body().get("tariffs", [])]
+        if any(not 0 <= p <= 20 for p, _ in rows):        # validate everything before changing anything
+            return jsonify({"ok": False, "error": "bad_price"}), 400
+        for price, tid in rows:
+            conn.execute("UPDATE tariffs SET price=? WHERE id=?", (price, tid))
         db.log(conn, clock.now(), "tariffs")
         conn.commit()
+        recompute()          # the optimised hourly prices are built on the table: rebuild them at once
     return jsonify({"ok": True})
 
 

@@ -30,6 +30,16 @@ RULES = [
     ("G4", ["guard_confirmed"], "plate_trusted"),
     ("G5", ["typed_by_guard"], "plate_trusted"),
     ("G6", ["booking_found", "plate_trusted", "not_inside"], "open_gate"),
+    # a driver whose late booking was handed to a waiting promise still comes: let them in if a spot is free
+    ("G7", ["was_released", "spot_available"], "booking_found"),
+    # promises: a spot at the arrival time
+    ("P1", ["chance_high_enough", "no_active_booking", "balance_ok", "within_horizon", "earlier_promises_safe"],
+     "can_promise"),
+    ("P2", ["promise_due", "spot_available"], "assign_spot"),
+    ("P3", ["promise_due", "no_spot_available", "noshow_likely"], "release_held_spot"),
+    ("P4", ["release_held_spot"], "assign_spot"),
+    ("P5", ["past_grace", "not_assigned"], "promise_failed"),
+    ("P6", ["promise_failed"], "compensate"),
 ]
 
 
@@ -103,13 +113,39 @@ def decide_booking(user, spot, spot_free, has_active, balance_ok):
     return kb.holds("can_book"), kb
 
 
-def decide_gate(has_hold, registered_by_guard, inside, confidence=None, guard_confirmed=False):
+def decide_promise(chance_ok, no_active, balance_ok, within_horizon, earlier_safe):
+    """May we promise this driver a spot at the time they asked for? (rule P1)"""
+    facts = {name for name, v in (("chance_high_enough", chance_ok), ("no_active_booking", no_active),
+                                  ("balance_ok", balance_ok), ("within_horizon", within_horizon),
+                                  ("earlier_promises_safe", earlier_safe)) if v}
+    kb = KnowledgeBase(facts).infer()
+    return kb.holds("can_promise"), kb
+
+
+def decide_release(promise_due, spot_available, noshow_likely):
+    """May a waiting promise take a held spot whose driver will almost surely not come? (rules P2-P4)"""
+    facts = set()
+    if promise_due:
+        facts.add("promise_due")
+    facts.add("spot_available" if spot_available else "no_spot_available")
+    if noshow_likely:
+        facts.add("noshow_likely")
+    kb = KnowledgeBase(facts).infer()
+    return kb.holds("release_held_spot"), kb
+
+
+def decide_gate(has_hold, registered_by_guard, inside, confidence=None, guard_confirmed=False,
+                was_released=False, spot_available=False):
     """confidence: camera certainty 0..1, or None when security typed the plate."""
     facts = set()
     if has_hold:
         facts.add("has_hold")
     if registered_by_guard:
         facts.add("registered_by_guard")
+    if was_released:
+        facts.add("was_released")
+    if spot_available:
+        facts.add("spot_available")
     if not inside:
         facts.add("not_inside")
     if confidence is None:
