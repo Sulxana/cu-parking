@@ -77,7 +77,7 @@ def assert_refused(r):
 
 
 def balance(c, uid=1):
-    return [u for u in c.get("/api/state").get_json()["users"] if u["id"] == uid][0]["balance"]
+    return [u for u in c.get("/api/state?role=admin").get_json()["users"] if u["id"] == uid][0]["balance"]
 
 
 def raw(**fields):
@@ -408,7 +408,7 @@ def test_balance_stays_finite_after_nan_and_inf_topups(c):
                  '{"user_id": 1, "amount": -Infinity}'):
         c.post("/api/topup", data=body, content_type="application/json")
     assert math.isfinite(balance(c))
-    assert c.get("/api/state").status_code == 200
+    assert c.get("/api/state?role=admin").status_code == 200
 
 
 def test_state_survives_every_bad_request(c, no_sim):
@@ -416,7 +416,7 @@ def test_state_survives_every_bad_request(c, no_sim):
     for url in ENDPOINTS:
         for p in (None, "{", [1], {"user_id": "x", "plate": 5, "amount": "a"}):
             send(c, url, p)
-    r = c.get("/api/state?user_id=1")
+    r = c.get("/api/state?role=admin&user_id=1")
     assert r.status_code == 200 and r.get_json()["users"]
 
 
@@ -483,7 +483,7 @@ def test_promise_in_the_past_creates_nothing(c):
         r = c.post("/api/promise", json=p)
         assert r.status_code < 500
         assert r.get_json()["ok"] is False
-    assert c.get("/api/state?user_id=1").get_json()["my"] is None
+    assert c.get("/api/state?role=admin&user_id=1").get_json()["my"] is None
 
 
 def test_promise_valid_still_works_after_bad_ones(c):
@@ -514,7 +514,7 @@ def test_junk_cancel_does_not_cancel_a_real_hold(c):
     c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
     c.post("/api/cancel", json={"user_id": "x"})
     c.post("/api/cancel", json={"user_id": 9999})
-    assert c.get("/api/state?user_id=1").get_json()["my"]["status"] == "hold"
+    assert c.get("/api/state?role=admin&user_id=1").get_json()["my"]["status"] == "hold"
     assert c.post("/api/cancel", json={"user_id": 1}).get_json()["ok"]
 
 
@@ -638,21 +638,21 @@ def test_admin_spot_under_a_booking_does_not_break_state(c):
     spot = free_regular(c)[0]
     c.post("/api/book", json={"user_id": 1, "spot_id": spot})
     assert c.post("/api/admin/spot", json={"spot_id": spot, "type": "disabled"}).status_code < 500
-    assert c.get("/api/state?user_id=1").status_code == 200
+    assert c.get("/api/state?role=admin&user_id=1").status_code == 200
 
 
 def test_tariffs_valid_update(c):
     """/api/admin/tariffs: a valid table is applied and the state is rebuilt."""
-    t = c.get("/api/state").get_json()["tariffs"]
+    t = c.get("/api/state?role=admin").get_json()["tariffs"]
     new = [{"id": x["id"], "price": 1.25} for x in t]
     assert c.post("/api/admin/tariffs", json={"tariffs": new}).get_json()["ok"]
     assert {r[3] for r in snap()["tariffs"]} == {1.25}
-    assert c.get("/api/state").status_code == 200
+    assert c.get("/api/state?role=admin").status_code == 200
 
 
 def test_tariffs_refusal_is_atomic(c):
     """/api/admin/tariffs: one bad price among good ones changes none of them."""
-    t = c.get("/api/state").get_json()["tariffs"]
+    t = c.get("/api/state?role=admin").get_json()["tariffs"]
     before = snap()["tariffs"]
     bad = [{"id": x["id"], "price": 2.0} for x in t[:-1]] + [{"id": t[-1]["id"], "price": 999}]
     assert_refused(c.post("/api/admin/tariffs", json={"tariffs": bad}))
@@ -664,7 +664,7 @@ def test_tariffs_refusal_is_atomic(c):
 def test_switches_accept_any_value_without_crashing(c, url, on):
     """/api/admin/live and /dynamic: any 'on' value gives a JSON answer and the state still loads."""
     assert c.post(url, json={"on": on}).status_code < 500
-    assert c.get("/api/state").status_code == 200
+    assert c.get("/api/state?role=admin").status_code == 200
     c.post(url, json={"on": False})
 
 

@@ -57,6 +57,16 @@ def no_show_probability(p_show, minutes_since_booking, eta_minutes):
     return p0 / (p0 + (1 - p0) * not_yet)
 
 
+SILENT_IF_COMING, SILENT_IF_NOT = 0.35, 0.85     # assumptions, until there are real answers to count
+
+
+def after_silence(p_noshow):
+    """Bayes' rule once more: we asked "are you still coming?" and there was no answer. Silence is
+    evidence, not proof: some drivers who are on their way do not look at the phone either."""
+    a, b = p_noshow * SILENT_IF_NOT, (1 - p_noshow) * SILENT_IF_COMING
+    return a / (a + b)
+
+
 def release_minute(p_show, eta_minutes, threshold=0.9, limit=60):
     """First minute after the booking at which a no-show is at least `threshold` likely (or None)."""
     for m in range(limit + 1):

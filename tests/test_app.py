@@ -36,7 +36,7 @@ def c():
 
 
 def free_regular(c):
-    s = c.get("/api/state").get_json()
+    s = c.get("/api/state?role=admin").get_json()
     return [x["id"] for x in s["spots"] if x["status"] == "free" and x["type"] == "regular"]
 
 
@@ -73,7 +73,7 @@ def test_full_booking_flow_charges_balance(c):
     c.post("/api/admin/clock", json={"jump": 60})
     out = c.post("/api/gate/exit", json={"plate": "AA-001-AA"}).get_json()["result"]
     assert out["open"] and out["total"] > 0
-    me = [u for u in c.get("/api/state").get_json()["users"] if u["id"] == 1][0]
+    me = [u for u in c.get("/api/state?role=admin").get_json()["users"] if u["id"] == 1][0]
     assert me["balance"] == pytest.approx(20 - out["total"], abs=0.01)
 
 
@@ -98,14 +98,14 @@ def test_vip_spot_only_for_vip_and_free(c):
 def test_cancel_within_two_minutes_is_free(c):
     c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
     c.post("/api/cancel", json={"user_id": 1})
-    my = c.get("/api/state?user_id=1").get_json()["my"]
+    my = c.get("/api/state?role=admin&user_id=1").get_json()["my"]
     assert my["status"] == "cancelled" and my["hold_cost"] == 0
 
 
 def test_hold_expires_after_60_minutes(c):
     c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
     c.post("/api/admin/clock", json={"jump": 61})
-    assert c.get("/api/state?user_id=1").get_json()["my"]["status"] == "expired"
+    assert c.get("/api/state?role=admin&user_id=1").get_json()["my"]["status"] == "expired"
 
 
 # ---------------- gate and security ----------------
@@ -188,7 +188,7 @@ def test_nlp_is_safe_with_chat_time_and_negation(c):
     assert r["reply"] == "nlp_booked" and not r["params"]["spot"].startswith("D")
     r = c.post("/api/nlp", json={"user_id": 1, "text": "გააუქმე ჯავშანი"}).get_json()
     assert r["reply"] == "nlp_cancel_confirm" and r["confirm"] == "cancel"
-    assert c.get("/api/state?user_id=1").get_json()["my"]["status"] == "hold"   # nothing cancelled yet
+    assert c.get("/api/state?role=admin&user_id=1").get_json()["my"]["status"] == "hold"   # nothing cancelled yet
 
 
 def test_demo_state_matches_defense_script(c):
@@ -196,7 +196,7 @@ def test_demo_state_matches_defense_script(c):
     late, Ana is in the accessible spot, Mariam (1 GEL) shows the balance rule, the live yard is on."""
     c.post("/api/admin/demo", json={})
     c.post("/api/admin/clock", json={"speed": 1})
-    s = c.get("/api/state?user_id=2").get_json()
+    s = c.get("/api/state?role=admin&user_id=2").get_json()
     assert s["free_for_me"] == 0 and s["my"] is None and s["live"]
     assert any(h["plate"] == "LL-006-LL" and h["spot"] == "B10" for h in s["holds"])
     assert any(p["plate"] == "DD-004-DD" and p["spot_id"] == "C1" for p in s["parked_list"])
@@ -211,16 +211,20 @@ def test_demo_story_promise_handover_and_departures(c):
     c.post("/api/admin/clock", json={"speed": 1})
     c.post("/api/admin/clock", json={"jump": 12})                      # 10:32
     q = c.post("/api/promise/quote", json={"user_id": 2, "hhmm": "11:00"}).get_json()["result"]
-    assert q["ok"] and q["why"]["noshow"]["plate"] == "LL-006-LL"
+    assert q["ok"] and q["why"]["noshow"]["p"] >= .9
     assert c.post("/api/promise", json={"user_id": 2, "hhmm": "11:00"}).get_json()["ok"]
     c.post("/api/admin/clock", json={"jump": 14})                      # 10:46
-    s = c.get("/api/state?user_id=2").get_json()
+    s = c.get("/api/state?role=admin&user_id=2").get_json()
     assert s["my"]["status"] == "hold" and s["my"]["spot_id"] == "B10"
     assert [e["kind"] for e in s["events"][:2]] == ["promise_ready", "released"]
-    c.post("/api/admin/clock", json={"jump": 6})                       # 10:52: the live yard let cars out
-    assert c.get("/api/state?user_id=1").get_json()["free_for_me"] >= 2
+    c.post("/api/admin/clock", json={"jump": 1})
     g = c.post("/api/gate/enter", json={"plate": "BB-002-BB"}).get_json()["result"]
     assert g["open"] and g["spot"] == "B10" and g["diff"] < 0          # Nino came early
+    # the yellow truck stands on B10 by mistake: its own spot must be empty, so Nino gets that one
+    r = c.post("/api/spot/taken", json={"user_id": 2, "plate": "CC-003-CC"}).get_json()["result"]
+    assert (r["from"], r["to"], r["own_spot"]) == ("B10", "D6", True) and r["metres"] <= 10
+    c.post("/api/admin/clock", json={"jump": 6})                       # 10:53: the live yard let cars out
+    assert c.get("/api/state?role=admin&user_id=1").get_json()["free_for_me"] >= 2
     l = c.post("/api/gate/enter", json={"plate": "LL-006-LL"}).get_json()["result"]
     assert l["open"] and l["after_release"] and "G7" in l["why"]       # Luka still came: a free spot (rule G7)
 
@@ -256,8 +260,8 @@ def test_barrier_camera_watches_then_opens_once(c, monkeypatch):
     c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
     look = c.post("/api/camera", json={"image": "x", "act": False}).get_json()
     assert look["gate"] is None and look["driver"] == "გიორგი"
-    assert c.get("/api/state").get_json()["parked_list"] == [] or all(
-        p["plate"] != "AA-001-AA" for p in c.get("/api/state").get_json()["parked_list"])
+    assert c.get("/api/state?role=admin").get_json()["parked_list"] == [] or all(
+        p["plate"] != "AA-001-AA" for p in c.get("/api/state?role=admin").get_json()["parked_list"])
     act = c.post("/api/camera", json={"image": "x", "gate": "enter", "act": True}).get_json()
     assert act["gate"]["open"] is True
     out = c.post("/api/camera", json={"image": "x", "gate": "exit", "act": True}).get_json()
@@ -276,7 +280,7 @@ def fill_lot(c):
         r = c.post("/api/guard/register", json={"plate": f"GX-{i:03d}-GX", "name": "g"}).get_json()
         if not r["ok"]:
             break
-    s = c.get("/api/state?user_id=1").get_json()
+    s = c.get("/api/state?role=admin&user_id=1").get_json()
     assert s["free_for_me"] == 0
 
 
@@ -308,12 +312,12 @@ def test_promise_quote_curve_and_alternative(c):
 def test_promise_is_given_then_gets_a_spot_15_min_before(c):
     r = c.post("/api/promise", json={"user_id": 1, "in": 40}).get_json()
     assert r["ok"], r
-    my = c.get("/api/state?user_id=1").get_json()["my"]
+    my = c.get("/api/state?role=admin&user_id=1").get_json()["my"]
     assert my["status"] == "promise" and my["spot_id"] is None
     # one active booking or promise per driver
     assert c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]}).get_json()["error"] == "one_booking"
     c.post("/api/admin/clock", json={"jump": 26})          # 40 - 26 = 14 minutes before the arrival time
-    my = c.get("/api/state?user_id=1").get_json()["my"]
+    my = c.get("/api/state?role=admin&user_id=1").get_json()["my"]
     assert my["status"] == "hold" and my["spot_id"] and my["converted_at"]
     gate = c.post("/api/gate/enter", json={"plate": "AA-001-AA"}).get_json()["result"]
     assert gate["open"] and gate["spot"] == my["spot_id"]
@@ -338,7 +342,11 @@ def test_waiting_promise_takes_a_late_no_show_spot(c):
     import parking as P
     P.book(A.conn, now - 40 * 60, 6, spot, 10)
     insert_promise(now + 10 * 60)                           # Nino's promise is due (assigned 15 min before)
-    s = c.get("/api/state?user_id=2").get_json()
+    s = c.get("/api/state?role=admin&user_id=2").get_json()
+    assert s["my"]["status"] == "promise" and s["holds"][0]["asked"]       # first Luka is asked "are you still coming?"
+    assert c.get("/api/state?user_id=6").get_json()["my"]["answer_by"] > now
+    c.post("/api/admin/clock", json={"jump": 6})                             # ...and he does not answer
+    s = c.get("/api/state?role=admin&user_id=2").get_json()
     assert s["my"]["status"] == "hold" and s["my"]["spot_id"] == spot
     luka = A.conn.execute("SELECT status, hold_cost FROM bookings WHERE user_id=6 ORDER BY id DESC LIMIT 1").fetchone()
     assert luka["status"] == "released" and luka["hold_cost"] > 0
@@ -347,12 +355,32 @@ def test_waiting_promise_takes_a_late_no_show_spot(c):
     assert not r["open"] and r["reason"] == "released"
 
 
+def test_a_drivers_phone_gets_no_data_about_others(c):
+    """The driver view: an anonymous yard, own data, and nothing about other drivers but the demo switcher."""
+    c.post("/api/admin/demo", json={})
+    c.post("/api/admin/clock", json={"speed": 1})
+    s = c.get("/api/state?user_id=2").get_json()
+    assert not {"events", "holds", "promises", "arrivals", "parked_list", "revenue"} & set(s)
+    assert all("plate" not in x for x in s["spots"])
+    assert all(set(u) == {"id", "name", "plate"} for u in s["users"] if u["id"] != 2)
+    assert next(u for u in s["users"] if u["id"] == 2)["reliability"]["score"] > 0
+    q = c.post("/api/promise/quote", json={"user_id": 2, "hhmm": "11:00"}).get_json()["result"]
+    assert set(q["why"]["noshow"]) == {"p"}
+    assert "plate" in c.get("/api/state?role=guard").get_json()["spots"][0]
+
+
+def test_silence_raises_the_no_show_chance():
+    import uncertainty
+    assert uncertainty.after_silence(.88) == pytest.approx(.947, abs=.001)
+    assert uncertainty.after_silence(0) == 0 and uncertainty.after_silence(1) == 1
+
+
 def test_failed_promise_is_compensated(c):
     fill_lot(c)
-    before = [u for u in c.get("/api/state").get_json()["users"] if u["id"] == 2][0]["balance"]
+    before = [u for u in c.get("/api/state?role=admin").get_json()["users"] if u["id"] == 2][0]["balance"]
     insert_promise(A.clock.now() + 5 * 60)
     c.post("/api/admin/clock", json={"jump": 25})           # past T + 15 minutes with no spot
-    s = c.get("/api/state?user_id=2").get_json()
+    s = c.get("/api/state?role=admin&user_id=2").get_json()
     assert s["my"]["status"] == "failed" and s["my"]["compensation"] == promises.COMPENSATION
     after = [u for u in s["users"] if u["id"] == 2][0]["balance"]
     assert after == pytest.approx(before + promises.COMPENSATION)
@@ -368,20 +396,21 @@ def test_promise_fixes_the_arrival_hour_price(c):
 
 def test_late_and_leave_time_updates(c):
     c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0], "eta": 10})
-    eta0 = c.get("/api/state?user_id=1").get_json()["my"]["eta_at"]
+    eta0 = c.get("/api/state?role=admin&user_id=1").get_json()["my"]["eta_at"]
     assert c.post("/api/eta", json={"user_id": 1, "minutes": 15}).get_json()["ok"]
-    assert c.get("/api/state?user_id=1").get_json()["my"]["eta_at"] == pytest.approx(eta0 + 15 * 60, abs=2)
+    assert c.get("/api/state?role=admin&user_id=1").get_json()["my"]["eta_at"] == pytest.approx(eta0 + 15 * 60, abs=2)
     c.post("/api/gate/enter", json={"plate": "AA-001-AA"})
     r = c.post("/api/leave", json={"user_id": 1, "in": 90}).get_json()
     assert r["ok"]
-    my = c.get("/api/state?user_id=1").get_json()["my"]
+    my = c.get("/api/state?role=admin&user_id=1").get_json()["my"]
     assert my["leave_pred"]["declared"] and my["leave_at"]
 
 
 def test_knowledge_explains_a_refused_promise():
     ok, kb = knowledge.decide_promise(False, True, True, True, True)
     assert not ok and kb.why_not("can_promise") == ["chance_high_enough"]
-    ok, kb = knowledge.decide_release(True, False, True)
+    assert not knowledge.decide_release(True, False, True, was_asked=False)[0]     # never without asking first
+    ok, kb = knowledge.decide_release(True, False, True, was_asked=True)
     assert ok and [r for _, r, _ in kb.why("release_held_spot")] == ["P3"]
 
 

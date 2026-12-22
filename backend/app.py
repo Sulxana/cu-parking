@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from flask import Flask, jsonify, request, send_from_directory
 
 import db
+import disputes
 import parking
 import pricing
 import ml
@@ -190,7 +191,9 @@ def catch_up():
     return now
 
 
-def state(user_id):
+def state(user_id, role="admin"):
+    """What one screen shows. The guard and the admin see the whole yard; a driver gets their own data
+    and an anonymous yard (see driver_view)."""
     now = catch_up()
     save_clock()
     tariffs = parking.tariffs(conn)
@@ -220,12 +223,18 @@ def state(user_id):
                 my["mult"] = pricing.hold_mult(int(mins))
                 route = search.best_spots(spot_dicts(), {r["spot_id"]}, lambda s: True, limit=1)   # A*: gate -> my spot
                 my["route"] = route[0]["path"] if route else None
+                # "are you still coming?": the question stands while a promise waits
+                if r["asked_at"] is not None and conn.execute("SELECT 1 FROM bookings WHERE status='promise'").fetchone():
+                    my["answer_by"] = r["asked_at"] + promises.ANSWER_MIN * 60
             elif r["status"] == "parked":
                 my["live_minutes"] = int((now - r["arrived_at"]) / 60)
                 price_fn = parking.booking_price(conn, r)
                 my["live_cost"] = 0.0 if r["free"] else pricing.park_cost(price_fn, r["arrived_at"], now)
                 my["price_now"] = price_fn(now)
                 pool = models.pool(r["id"], r["arrived_at"], r["role"] or "student", r["user_id"])
+                my["can_report"] = disputes.can_report(r, now)
+                if r["moved_at"] and now - r["moved_at"] < 10 * 60:        # sent to another spot: the way there (A*)
+                    my["route"] = search.between(spot_dicts(), r["moved_from"], r["spot_id"])[1]
                 my["leave_pred"] = models.stay.predict_leave(pool, r["arrived_at"], now, r["leave_at"])
             elif r["status"] == "promise":
                 my["assign_at"] = r["eta_at"] - promises.LEAD_MIN * 60
@@ -248,10 +257,9 @@ def state(user_id):
     holds = []
     for b in conn.execute("SELECT * FROM bookings WHERE status='hold' ORDER BY created_at"):
         r = rel.get(b["user_id"]) or uncertainty.reliability([])
-        mins = (now - b["created_at"]) / 60
-        eta_min = (b["eta_at"] - b["created_at"]) / 60 if b["eta_at"] else None
-        holds.append({"plate": b["plate"], "spot": b["spot_id"], "minutes": int(mins),
-                      "p_show": r["p_show"], "p_noshow": uncertainty.no_show_probability(r["p_show"], mins, eta_min)})
+        holds.append({"plate": b["plate"], "spot": b["spot_id"], "minutes": int((now - b["created_at"]) / 60),
+                      "p_show": r["p_show"], "p_noshow": promises.no_show(conn, b, now, r),
+                      "asked": b["asked_at"] is not None})
     # ML + Optimization: today's and tomorrow's hourly prices, and a hint about a cheaper hour soon
     today_key = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
     price_rows = [dict(r) for r in conn.execute("SELECT * FROM prices ORDER BY day, hour")]
@@ -284,7 +292,7 @@ def state(user_id):
         if u:
             types = promises.allowed_types(u)
             free_for_me = sum(1 for s in spots if s["status"] == "free" and s["type"] in types)
-    return {"now": now, "speed": clock.speed, "load": load, "park_price": price,
+    out = {"now": now, "speed": clock.speed, "load": load, "park_price": price,
             "promises": plist, "free_for_me": free_for_me, "theta": promises.threshold(conn),
             "lead_min": promises.LEAD_MIN, "grace_min": promises.GRACE_MIN,
             "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
@@ -296,9 +304,22 @@ def state(user_id):
             "dynamic": parking.dynamic_on(conn), "live": promises.live_on(conn), "hint": hint, "opt": opt_report,
             "prices_today": [r for r in price_rows if r["day"] == today_key],
             "prices_tomorrow": [r for r in price_rows if r["day"] != today_key],
+            "cases": disputes.cases(conn),
             "parked_list": [dict(r) for r in conn.execute(
                 "SELECT plate, spot_id, arrived_at, created_by, guest_name FROM bookings "
                 "WHERE status='parked' ORDER BY arrived_at DESC")]}
+    return out if role in ("guard", "admin") else driver_view(out, user_id)
+
+
+def driver_view(s, user_id):
+    """Data minimisation: a driver's phone never receives whose car stands where, other drivers'
+    reliability, balances, promises or the journal, so it cannot show (or leak) them. The names stay
+    only because the demo switches between drivers without a login."""
+    hidden = ("promises", "events", "holds", "arrivals", "parked_list", "revenue", "opt", "expected_arrivals", "cases")
+    s = {k: v for k, v in s.items() if k not in hidden}
+    s["spots"] = [{k: v for k, v in x.items() if k not in ("plate", "leave_declared")} for x in s["spots"]]
+    s["users"] = [u if u["id"] == user_id else {k: u[k] for k in ("id", "name", "plate")} for u in s["users"]]
+    return s
 
 
 def run(fn, *args):
@@ -327,7 +348,7 @@ def gate_page():
 @app.get("/api/state")
 def api_state():
     with lock:
-        return jsonify(state(request.args.get("user_id", type=int)))
+        return jsonify(state(request.args.get("user_id", type=int), request.args.get("role", "driver")))
 
 
 @app.get("/api/best")
@@ -360,7 +381,14 @@ def api_nlp():
         try:
             if not user:
                 raise parking.ParkingError("not_found")
-            if conf < 0.7 or not any(ch.isalpha() for ch in text):        # digits alone are not a request
+            if nlp.spot_taken(text):                                     # nothing moves before the driver confirms
+                out.update(intent="taken", confidence=1.0)
+                if mine and mine["status"] == "parked":
+                    plate = nlp.plate(text)
+                    out.update(reply="nlp_taken_plate" if plate else "nlp_taken", confirm="taken", params={"plate": plate})
+                else:
+                    out.update(ok=False, reply="e_not_parked")
+            elif conf < 0.7 or not any(ch.isalpha() for ch in text):        # digits alone are not a request
                 out.update(reply="nlp_unknown")
             elif intent == "other":
                 out.update(reply="nlp_other")
@@ -510,6 +538,27 @@ def api_leave():
     return run(lambda c, now: parking.declare_leave(c, now, user_of(b), when(b, now)))
 
 
+def plate_of(b, name="plate"):
+    plate = text_of(b, name, 20).upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9 -]{1,11}", plate):
+        raise parking.ParkingError("bad_plate")
+    return plate
+
+
+@app.post("/api/spot/taken")
+def api_spot_taken():
+    """'Somebody stands on my spot' (plate: optional)."""
+    b = body()
+    return run(disputes.report, user_of(b), plate_of(b) if b.get("plate") else None)
+
+
+@app.post("/api/guard/saw")
+def api_guard_saw():
+    """The guard checked a suspect's spot: empty or occupied."""
+    b = body()
+    return run(disputes.guard_saw, int(number(b, "case", 1, 10 ** 9)), text_of(b, "spot_id", 10), bool(b.get("empty")))
+
+
 @app.post("/api/gate/enter")
 def api_enter():
     b = body()
@@ -603,10 +652,7 @@ def api_exit():
 @app.post("/api/guard/register")
 def api_register():
     b = body()
-    plate = text_of(b, "plate", 20).upper()
-    if not re.fullmatch(r"[A-Z0-9][A-Z0-9 -]{1,11}", plate):
-        raise parking.ParkingError("bad_plate")
-    return run(parking.guard_register, plate, text_of({"name": b.get("name") or ""}, "name"),
+    return run(parking.guard_register, plate_of(b), text_of({"name": b.get("name") or ""}, "name"),
                text_of(b, "spot_id", 10) if b.get("spot_id") else None)
 
 
@@ -670,7 +716,7 @@ def api_reset():
 DEMO_COHORTS = [   # (how many, role, arrived at, leaves at): a peak-hour morning; times are minutes since midnight
     (4, "guest", [568, 575, 581, 587], [647, 651, 655, 659]),                      # visitors: ~75 min meetings
     (14, "student", list(range(520, 535)), [652, 657, 664] + [740 + 2 * i for i in range(7)] + [835, 842, 848, 855]),
-    (12, "student", list(range(608, 620)), [741 + 3 * i for i in range(6)] + [836 + 3 * i for i in range(6)]),
+    (11, "student", [608] + list(range(610, 620)), [741 + 3 * i for i in range(6)] + [836 + 3 * i for i in range(5)]),
     (6, "staff", [515, 528, 540, 552, 565, 575], [940, 965, 990, 1005, 1020, 1030]),
 ]
 
@@ -692,7 +738,10 @@ def api_demo_state(now):
     parking.book(conn, d0 + 600 * 60, 6, "B10", 10)                        # Luka: 10:00, "I'll be there at 10:10"
     parking.book(conn, d0 + 590 * 60, 4, "C1", 10)                         # Ana: accessible spot, arrived on time
     parking.gate_enter(conn, d0 + 600 * 60, "DD-004-DD")
-    free = [r["id"] for r in conn.execute("SELECT id FROM spots WHERE type='regular' AND id != 'B10' ORDER BY id")]
+    # Davit (the yellow truck) is recorded on D6, 7 m from B10: for the scene "somebody stands on my spot"
+    parking.book(conn, d0 + 605 * 60, 3, "D6", 5)
+    parking.gate_enter(conn, d0 + 609 * 60, "CC-003-CC")
+    free = [r["id"] for r in conn.execute("SELECT id FROM spots WHERE type='regular' AND id NOT IN ('B10', 'D6') ORDER BY id")]
     rnd.shuffle(free)
     k = 0
     for n, role, arrive, leave in DEMO_COHORTS:

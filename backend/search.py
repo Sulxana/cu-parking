@@ -97,14 +97,23 @@ class YardGraph:
 _graph_cache = {}
 
 
+def _graph(spots):
+    key = tuple(s["id"] for s in spots)
+    if key not in _graph_cache:
+        _graph_cache[key] = YardGraph(spots)
+    return _graph_cache[key]
+
+
+def between(spots, a, b):
+    """A* from one spot to another: (metres, points of the route)."""
+    graph = _graph(spots)
+    metres, path = graph.astar(graph.access[a], graph.access[b])
+    return metres, [graph.nodes[n] for n in path]
 
 
 def best_spots(spots, free_ids, allowed, limit=3, preferred=lambda s: False):
     """Rank the free spots the driver may use. Returns a list of dicts, best first."""
-    key = tuple(s["id"] for s in spots)
-    graph = _graph_cache.get(key)
-    if graph is None:
-        graph = _graph_cache[key] = YardGraph(spots)
+    graph = _graph(spots)
     ranked = []
     for s in spots:
         if s["id"] not in free_ids or not allowed(s):

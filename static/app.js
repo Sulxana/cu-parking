@@ -48,7 +48,9 @@ async function api(path, body) {
   return j;
 }
 let toastTimer;
-function toast(msg) { const el = $('toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2400); }
+/* t() returns safe HTML; a toast is plain text, so its entities are turned back ("&gt;99%" -> ">99%") */
+const plain = s => String(s).replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[e]));
+function toast(msg) { const el = $('toast'); el.textContent = plain(msg); el.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2400); }
 
 /* =====================================================================
    Map: an SVG whose viewBox is the camera. Pan, pinch, wheel, double-tap,
@@ -274,7 +276,7 @@ function drawSoon() {
 let lastRoute = '';
 function drawRoute() {
   const g = $('route'); if (!g) return;
-  const r = (best && sel && best.find(b => b.spot === sel)) || (S && S.my && S.my.route && S.my.status === 'hold' && !pv ? { path: S.my.route } : null);
+  const r = (best && sel && best.find(b => b.spot === sel)) || (S && S.my && S.my.route && !pv ? { path: S.my.route } : null);
   if (!r || role !== 'driver') { if (lastRoute) { g.innerHTML = ''; lastRoute = ''; } return; }
   const pts = r.path.map(p => p.join(',')).join(' '), end = r.path[r.path.length - 1];
   if (pts === lastRoute) return;                       // called every second: redraw only when it changes
@@ -346,7 +348,7 @@ function progress(m) {
 /* the assistant is on every driver screen: before, during and after a booking */
 function askBox() {
   return `<form class="ask mt12" id="askForm"><input id="ask" autocomplete="off" enterkeyhint="send" placeholder="${t(S.my && ['hold', 'parked', 'promise'].includes(S.my.status) ? 'ask_ph_active' : 'ask_ph')}" aria-label="${t('ask_ph')}"><button type="submit" class="ask-go" aria-label="${t('send')}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l15-7-5 15-3-6z" fill="currentColor"/></svg></button></form>
-    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${esc(chatText(chat))}<small>${t('nlp_intent', { i: t('i_' + chat.intent), c: Math.round(chat.confidence * 100) })}</small>${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}${chat.confirm === 'promise_alt' && chat.params ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="p-accept" data-t="${chat.params.alt_t}">${t('yes_at', { t: hm(chat.params.alt_t) })}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}</div>` : ''}</div>`;
+    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${chatText(chat)}<small>${t('nlp_intent', { i: t('i_' + chat.intent), c: Math.round(chat.confidence * 100) })}</small>${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}${chat.confirm === 'taken' ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="taken-go" data-plate="${esc(chat.params.plate || '')}">${t('taken_go')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}${chat.confirm === 'promise_alt' && chat.params ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="p-accept" data-t="${chat.params.alt_t}">${t('yes_at', { t: hm(chat.params.alt_t) })}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}</div>` : ''}</div>`;
 }
 // a simulation never makes a promise certain: 399 of 400 futures is shown as ">99%", not 100%
 const pctTxt = p => (p >= .995 ? '>99' : Math.round((p || 0) * 100)) + '%';
@@ -379,13 +381,13 @@ function promiseSheet() {
       ? [w.forecast != null ? `<span class="chip">${t('why_fc', { t: hm(q.t), b: w.forecast, c: w.capacity })}</span>` : '',
          `<span class="chip">${t('why_rate', { n: w.rate })}</span>`].join('')
       : [w.leaving ? `<span class="chip">${t('why_leave', { n: w.leaving, a: hm(w.first), b: hm(w.last) })}</span>` : '',
-         w.noshow ? `<span class="chip">${t('why_noshow', { p: esc(w.noshow.plate), c: pctTxt(w.noshow.p) })}</span>` : '',
+         w.noshow ? `<span class="chip">${t('why_noshow', { c: pctTxt(w.noshow.p) })}</span>` : '',
          `<span class="chip">${t('why_free', { n: w.free_now })}</span>`].join('');
     const alts = [q.nearest, q.best].filter((a, i, arr) => a && a.t !== q.t && arr.findIndex(b => b && b.t === a.t) === i)
       .map(a => `<button type="button" class="alt" data-act="p-pick" data-t="${a.t}">${hm(a.t)}<small>${pctTxt(a.p)} · ${money(a.price)}${t('per_h')}</small></button>`).join('');
     res = `<div class="pres mt16 ${q.ok ? 'ok' : 'bad'}"><div><p class="eyebrow" style="margin:0">${t(q.t - S.now > 20 * 3600 || new Date(q.t * 1000).getDate() !== new Date(S.now * 1000).getDate() ? 'p_tmr_at' : 'p_at', { t: hm(q.t) })}</p><p class="hero">${pctTxt(q.p)}</p></div><p class="mut" style="margin:0;text-align:right">${t(q.ok ? 'p_ok' : q.taken ? 'e_promises_full' : 'p_low', { th: pctTxt(q.theta) })}</p></div>
       ${curveSvg(q)}
-      <div class="chips mt8">${why}</div>
+      <div class="chips why mt8">${why}</div>
       <p class="mut mt8">${t('p_price', { p: money(q.price), t: hm(q.t) })}</p>
       ${q.ok ? `<button type="button" class="btn acc full mt12" data-act="p-accept" data-t="${q.t}">${t('p_accept', { p: pctTxt(q.p) })}</button>` : ''}
       ${alts ? `<p class="h3 mt12" style="margin-bottom:6px">${t(q.ok ? 'p_alts' : 'p_alts_low')}</p><div class="chips">${alts}</div>` : (!q.ok ? `<p class="mut mt8">${t('p_none')}</p>` : '')}
@@ -432,16 +434,25 @@ function driverView() {
   }
   if (my && my.status === 'hold') {
     return ['hold' + my.id, `<div class="card"><div class="between" style="align-items:center"><p class="eyebrow" style="margin:0">${t('holding')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b>${my.kind === 'promise' ? ` · ${t('by_promise')}` : ''}</p><span class="chip acc" data-k="mult">×${dec(my.mult)}</span></div>
+      ${my.answer_by ? `<div class="askbox mt12" role="alert"><p class="h3" style="margin:0">${t('ask_title')}</p><p class="mut" style="margin:4px 0 10px">${t(my.answer_by > S.now ? 'ask_sub' : 'ask_over', { t: hm(my.answer_by) })}</p>
+        <button type="button" class="btn acc full" data-act="late" data-m="10">${t('ask_yes', { m: 10 })}</button><button type="button" class="btn sm ghost full mt8" data-act="cancel">${t('ask_no')}</button></div>` : ''}
       <div class="between mt12"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${money(my.live_cost)}</p></div>
       ${progress(my.live_minutes)}
       <p class="mut" style="margin:8px 0 6px" data-k="exp">${t('expires', { t: hm(my.created_at + 3600) })}${my.eta_at ? ' · ' + t('eta_at', { t: hm(my.eta_at) }) : ''}</p>
       <p class="mut" style="margin:0 0 12px">${t('enter_at_gate')}</p>
-      <div class="grid2"><button type="button" class="btn sm" data-act="late" data-m="10">${t('late_btn', { m: 10 })}</button><button type="button" class="btn sm ghost" data-act="cancel">${t('cancel')}</button></div>
+      ${my.answer_by ? '' : `<div class="grid2"><button type="button" class="btn sm" data-act="late" data-m="10">${t('late_btn', { m: 10 })}</button><button type="button" class="btn sm ghost" data-act="cancel">${t('cancel')}</button></div>`}
       ${askBox()}</div>`];
   }
   if (my && my.status === 'parked') {
     const lp = my.leave_pred;
-    return ['parked' + my.id, `<div class="card"><p class="eyebrow">${t('parked_title')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b></p>
+    const moved = my.moved_at && S.now - my.moved_at < 600;
+    const taken = !my.can_report ? '' : takenOpen
+      ? `<div class="askbox mt12"><p class="h3" style="margin:0">${t('taken_title')}</p><p class="mut" style="margin:4px 0 10px">${t('taken_sub')}</p>
+          <input id="tkPlate" class="plate-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AA-001-AA" aria-label="${t('plate')}">
+          <div class="grid2 mt8"><button type="button" class="btn acc" data-act="taken-go">${t('taken_go')}</button><button type="button" class="btn ghost" data-act="taken-x">${t('no_thanks')}</button></div></div>`
+      : `<button type="button" class="btn sm ghost full mt12" data-act="taken">${t('taken_btn', { s: my.spot_id })}</button>`;
+    return ['parked' + my.id + (takenOpen && my.can_report ? 't' : '') + (moved ? my.spot_id : ''), `<div class="card"><p class="eyebrow">${t('parked_title')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b></p>
+      ${moved ? `<div class="banner ok mt8">${t('taken_new', { s: my.spot_id })}</div>` : ''}${taken}
       <div class="between mt8"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${money(my.live_cost + (my.hold_cost || 0))}</p></div>
       ${my.eta_at ? `<div class="chips mt8">${diffBadge(my.eta_at, my.arrived_at)}</div>` : ''}
       <p class="mut" style="margin:10px 0 0" data-k="rate">${t('now_rate', { p: money(my.price_now) })}</p>
@@ -573,7 +584,9 @@ function guardView() {
       <label class="btn sm ghost full upl" for="camFile">${t('cam_upload')}<input id="camFile" type="file" accept="image/*" capture="environment" hidden></label>
       <a class="btn sm ghost full" href="/gate" style="text-decoration:none;text-align:center">${t('gate_cam')}</a>
       ${seen ? `<div class="seen ${seen.plate ? '' : 'none'}"><b>${seen.plate ? esc(seen.plate) : t('cam_none')}</b><span>${t('cam_seen', { l: seen.label === 'none' ? t('label_none') : t('label_car', { n: seen.label.replace('car', '') }), c: Math.round(seen.confidence * 100) })}${seen.raw_confidence != null && (seen.raw_label !== seen.label || Math.abs(seen.raw_confidence - seen.confidence) > .03) ? ' · ' + t('cam_fused', { r: Math.round(seen.raw_confidence * 100) }) : ''}</span><div class="bar"><i style="width:${Math.round(seen.confidence * 100)}%;background:${seen.confidence >= .8 ? 'var(--ok)' : 'var(--amber)'}"></i></div></div>` : ''}</div>`;
-  return camCard + `<div class="card stack"><p class="h3" style="margin:0">${t('gate')}</p>
+  const caseCards = (S.cases || []).map(c => `<div class="card"><p class="h3" style="margin:0">${t('case_title', { s: c.spot })}</p><p class="mut" style="margin:4px 0 8px">${t(c.suspects.length ? 'case_sub' : 'case_none')}</p>
+      ${c.suspects.map(x => `<div class="li"><div><span class="plate">${esc(x.spot)}</span><small>${esc(x.plate)} · ${Math.round(x.p * 100)}%</small></div><div style="display:flex;gap:6px"><button type="button" class="li-btn" data-act="saw" data-case="${c.id}" data-spot="${esc(x.spot)}" data-empty="1">${t('case_empty')}</button><button type="button" class="li-btn" data-act="saw" data-case="${c.id}" data-spot="${esc(x.spot)}">${t('case_there')}</button></div></div>`).join('')}</div>`).join('');
+  return caseCards + camCard + `<div class="card stack"><p class="h3" style="margin:0">${t('gate')}</p>
       <input id="g-plate" class="plate-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AA-001-AA" aria-label="${t('plate')}">
       <div class="grid2"><button type="button" class="btn pri" data-act="enter">${t('enter')}</button><button type="button" class="btn ghost" data-act="exit">${t('exit')}</button></div>${banner}</div>
     <details id="guest" ${guestOpen ? 'open' : ''}><summary>${t('add_guest')}</summary><div class="stack"><p class="mut" style="margin-top:-6px">${t('guest_or_driver')}</p>
@@ -610,6 +623,7 @@ function calibration(c) {
 }
 
 /* proof of impact: the same simulated weekdays, played with today's rules and with promises */
+let takenOpen = false;      // the small form 'somebody stands on my spot'
 let simState = { status: 'idle', result: null };
 async function loadSim() { try { simState = await (await fetch('/api/sim')).json(); } catch (e) {} }
 function simCard() {
@@ -674,7 +688,23 @@ function adminView() {
 
 /* render: a new screen fades in; the same screen only patches live numbers,
    so a finger on a button is never interrupted by the 1-second refresh. */
-let lastKey = '', lastHtml = '';
+let lastKey = '', lastHtml = '', lastShape = '';
+/* new contents for the panel, without losing what is being typed */
+function replacePanel(html) {
+  const panel = $('panel'), keep = {}, act = document.activeElement?.id;
+  panel.querySelectorAll('input, select').forEach(e => { if (e.id) keep[e.id] = e.value; });
+  panel.innerHTML = html;
+  for (const [id, v] of Object.entries(keep)) { const e = $(id); if (e) e.value = v; }
+  if (act && $(act)) $(act).focus();
+}
+/* the card without its live values: when this changes (the lot fills up, a promise becomes risky),
+   the card is drawn again; otherwise only the live values change */
+function shapeOf(root) {
+  const c = root.cloneNode(true);
+  c.querySelectorAll('[data-k]').forEach(n => { n.innerHTML = ''; });
+  const d = document.createElement('div'); d.appendChild(c);
+  return d.innerHTML;
+}
 function render(force) {
   if (!S) return;
   $('clock').innerHTML = `${hm(S.now)}${S.speed !== 1 ? `<small>×${S.speed}</small>` : ''}`;
@@ -682,25 +712,19 @@ function render(force) {
   const panel = $('panel');
   if (role === 'driver') {
     const [key, inner] = driverView(), html = `<div class="sheet">${inner}</div>`;
-    if (key !== lastKey || force && html !== lastHtml) {
-      panel.innerHTML = html;
-      if (key !== lastKey) panel.firstElementChild.classList.add('enter');
-      lastKey = key; lastHtml = html; return;
-    }
-    if (html === lastHtml) return;
+    if (key === lastKey && html === lastHtml) return;
     const tpl = document.createElement('template'); tpl.innerHTML = html;
-    tpl.content.querySelectorAll('[data-k]').forEach(n => { const o = panel.querySelector(`[data-k="${n.dataset.k}"]`); if (o && o.innerHTML !== n.innerHTML) o.innerHTML = n.innerHTML; });
-    lastHtml = html; return;
+    const shape = shapeOf(tpl.content);
+    if (key !== lastKey || force) { panel.innerHTML = html; if (key !== lastKey) panel.firstElementChild.classList.add('enter'); }
+    else if (shape !== lastShape) replacePanel(html);
+    else tpl.content.querySelectorAll('[data-k]').forEach(n => { const o = panel.querySelector(`[data-k="${n.dataset.k}"]`); if (o && o.innerHTML !== n.innerHTML) o.innerHTML = n.innerHTML; });
+    lastKey = key; lastHtml = html; lastShape = shape; return;
   }
   const html = role === 'guard' ? guardView() : adminView();
   if (html === lastHtml && !force) return;
-  const keep = {}, act = document.activeElement?.id;
-  panel.querySelectorAll('input, select').forEach(e => { if (e.id) keep[e.id] = e.value; });
-  panel.innerHTML = html;
+  replacePanel(html);
   if (lastKey !== role) { [...panel.children].forEach((c, i) => { c.classList.add('enter'); c.style.animationDelay = i * 35 + 'ms'; }); lastKey = role; }
   lastHtml = html;
-  for (const [id, v] of Object.entries(keep)) { const e = $(id); if (e) e.value = v; }
-  if (act && $(act)) $(act).focus();
   const gd = $('guest'); if (gd) gd.addEventListener('toggle', () => { guestOpen = gd.open; });
   const slot = $('camSlot'); if (slot && camState.stream && camVideo.parentNode !== slot) slot.appendChild(camVideo);
   const cf = $('camFile'); if (cf) cf.onchange = () => { const f = cf.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => scan('enter', r.result); r.readAsDataURL(f); cf.value = ''; };
@@ -726,7 +750,7 @@ function applyChrome() {
 let firstLoad = true;
 async function refresh() {
   try {
-    const next = await (await fetch('/api/state?user_id=' + userId)).json();
+    const next = await (await fetch(`/api/state?user_id=${userId}&role=${role}`)).json();
     const hadMine = S && S.spots.find(s => s.mine)?.id;
     S = next;
     if (firstLoad) {
@@ -805,6 +829,13 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'leave') { const j = await api('/api/leave', { user_id: userId, in: +b.dataset.in }); if (j.ok) toast(t('leave_done', { t: hm(j.result.leave_at) })); }
   else if (a === 'nlp-yes') { const j = await api('/api/cancel', { user_id: userId }); chat = j.ok ? { ...chat, confirm: null, reply: 'nlp_cancelled' } : null; }
   else if (a === 'nlp-no') chat = { ...chat, confirm: null, reply: 'nlp_kept' };
+  else if (a === 'taken' || a === 'taken-x') { takenOpen = a === 'taken'; render(true); if (takenOpen) $('tkPlate').focus(); return; }
+  else if (a === 'taken-go') {
+    const plate = b.dataset.plate ?? $('tkPlate').value.trim();
+    const j = await api('/api/spot/taken', { user_id: userId, plate: plate || null });
+    if (j.ok) { takenOpen = false; chat = null; toast(t(j.result.own_spot ? 'taken_done_own' : 'taken_done', { s: j.result.to, m: j.result.metres })); }
+  }
+  else if (a === 'saw') { const j = await api('/api/guard/saw', { case: +b.dataset.case, spot_id: b.dataset.spot, empty: !!b.dataset.empty }); if (j.ok && j.result.solved) toast(t('case_done')); }
   else if (a === 'ack') { seenReceipt = +b.dataset.bid; store.set('cu-receipt', seenReceipt); }
   else if (a === 'enter' || a === 'exit') {
     const plate = $('g-plate').value.trim(); if (!plate) { $('g-plate').focus(); return; }

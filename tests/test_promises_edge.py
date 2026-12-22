@@ -35,7 +35,7 @@ def say(c, user_id, text):
 
 def my(c, user_id):
     """The driver's latest booking, as their phone shows it (looking also brings the promises up to date)."""
-    return c.get(f"/api/state?user_id={user_id}").get_json()["my"]
+    return c.get(f"/api/state?role=admin&user_id={user_id}").get_json()["my"]
 
 
 def gate(c, way, plate):
@@ -194,7 +194,7 @@ def test_failed_promise_is_compensated_only_once(c):
     for _ in range(10):
         assert my(c, 2)["status"] == "failed"
     jump(c, 60)
-    s = c.get("/api/state?user_id=2").get_json()
+    s = c.get("/api/state?role=admin&user_id=2").get_json()
     assert balance(2) == pytest.approx(before + promises.COMPENSATION)
     assert [e["kind"] for e in s["events"]].count("promise_failed") == 1
 
@@ -268,7 +268,7 @@ def test_late_spot_is_handed_over_only_when_a_promise_needs_it(c):
     A.conn.execute("UPDATE users SET balance=15 WHERE id=6")
     now = A.clock.now()
     P.book(A.conn, now - 40 * 60, 6, free_regular(c)[0], 10)
-    s = c.get("/api/state?user_id=6").get_json()
+    s = c.get("/api/state?role=admin&user_id=6").get_json()
     assert s["my"]["status"] == "hold"
     assert next(h for h in s["holds"] if h["plate"] == "LL-006-LL")["p_noshow"] >= promises.RELEASE_P
     insert_promise(now + 10 * 60)                        # Nino's promise is due, and the yard has free spots
@@ -283,11 +283,34 @@ def test_driver_who_says_they_are_late_keeps_the_spot(c):
     assert my(c, 2)["status"] == "promise" and my(c, 6)["status"] == "hold"
 
 
+def test_a_late_driver_who_answers_keeps_or_frees_the_spot(c):
+    """Asked "are you still coming?": yes keeps the spot, no frees it at once for the waiting promise."""
+    spot = late_luka(c)
+    insert_promise(A.clock.now() + 10 * 60)
+    assert my(c, 6)["answer_by"] > A.clock.now()
+    assert c.post("/api/eta", json={"user_id": 6, "minutes": 10}).get_json()["ok"]           # yes, in 10 minutes
+    jump(c, 6)
+    mine = my(c, 6)
+    assert mine["status"] == "hold" and "answer_by" not in mine and my(c, 2)["status"] == "promise"
+    assert c.post("/api/cancel", json={"user_id": 6}).get_json()["ok"]                        # no after all
+    assert my(c, 2)["spot_id"] == spot
+
+
+def test_nobody_is_asked_without_a_reason(c):
+    """No question while no promise waits, or while a free spot is there for it."""
+    late_luka(c)
+    assert "answer_by" not in my(c, 6)
+    guest_leaves(c)
+    insert_promise(A.clock.now() + 25 * 60)
+    assert "answer_by" not in my(c, 6)
+
+
 def test_driver_after_a_handover_enters_and_pays_only_for_parking(c):
     """Rule G7: the late driver whose spot was handed over still gets in when a spot is free. The hold was
     charged at the handover, so at the exit they pay only for parking."""
     spot = late_luka(c)
     insert_promise(A.clock.now() + 10 * 60)
+    my(c, 2), jump(c, 6)                                 # he is asked, and stays silent
     assert my(c, 2)["spot_id"] == spot                   # Nino's due promise got Luka's spot
     before = balance(6)
     assert before < 15                                   # his hold has been charged
@@ -304,6 +327,7 @@ def test_handover_opens_the_gate_only_once(c):
     """After that one late visit the driver needs a booking again, like everybody else."""
     late_luka(c)
     insert_promise(A.clock.now() + 10 * 60)
+    my(c, 2), jump(c, 6)
     assert my(c, 6)["status"] == "released"
     guest_leaves(c)
     assert visit(c, "LL-006-LL", 30)["open"]

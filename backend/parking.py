@@ -292,7 +292,8 @@ def update_eta(conn, now, user_id, minutes):
     locked = b["locked_rate"]
     if locked is not None and new_eta // 3600 != (b["eta_at"] or new_eta) // 3600:
         locked = price_at(conn)(new_eta)                              # a promise fixes the price of its arrival hour: now another one
-    conn.execute("UPDATE bookings SET eta_at=?, locked_rate=? WHERE id=?", (new_eta, locked, b["id"]))
+    # telling us is also the answer to "are you still coming?"
+    conn.execute("UPDATE bookings SET eta_at=?, locked_rate=?, asked_at=NULL WHERE id=?", (new_eta, locked, b["id"]))
     log(conn, now, "late", plate=b["plate"], m=minutes)
     conn.commit()
     return {"eta": new_eta, "status": b["status"]}

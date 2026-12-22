@@ -129,6 +129,21 @@ def cross_validate(k=5, seed=0):
     return right / total, total
 
 
+TAKEN = re.compile(r"ჩემს?ი? ადგილ\w*[^.!?]*(დგას|დაკავებ|უჭირავს|სხვა)|(დგას|აყენია|სხვა\w*)[^.!?]* ჩემს ადგილ|"
+                   r"(in|on) my (spot|place)|my (spot|place) is (taken|occupied)", re.I)
+PLATE = re.compile(r"\b([A-Z]{2})[ -]?(\d{3})[ -]?([A-Z]{2})\b", re.I)
+
+
+def spot_taken(text):
+    """"Someone is on my spot": a fixed phrase, so a rule and not the classifier (which knows only "book" near it)."""
+    return bool(TAKEN.search(text))
+
+
+def plate(text):
+    m = PLATE.search(text)
+    return "-".join(m.groups()).upper() if m else None
+
+
 class Parser:
     def __init__(self):
         texts, labels = [], []

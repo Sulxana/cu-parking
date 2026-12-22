@@ -106,6 +106,8 @@ body.r-driver .mapctl{bottom:calc(var(--sheet-h,240px) + 12px)}
 .chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -20px;padding:0 20px}
 .chips::-webkit-scrollbar{display:none}
 .chip{flex:none;display:flex;align-items:center;gap:7px;background:var(--soft);border-radius:999px;padding:8px 13px;font-size:14px;font-weight:600;white-space:nowrap;color:var(--ink2)}
+.chips.why{flex-wrap:wrap}
+.chips.why .chip{flex:0 1 auto;max-width:100%;white-space:normal;border-radius:16px}
 .chip b{color:var(--ink);font-variant-numeric:tabular-nums}
 .chip.acc{background:var(--acc-soft);color:var(--acc)}
 .dot{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
@@ -341,6 +343,7 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .psteps li{position:relative;padding-left:22px;font-size:14px;color:var(--ink2)}
 .psteps li::before{content:"";position:absolute;left:4px;top:6px;width:9px;height:9px;border-radius:50%;border:2px solid var(--line);background:var(--card)}
 .psteps li.done::before{background:var(--ok);border-color:var(--ok)}
+.askbox{background:color-mix(in srgb,var(--amber) 16%,transparent);border-radius:18px;padding:14px}
 .warnbox{background:color-mix(in srgb,var(--amber) 18%,transparent);border-radius:14px;padding:10px 12px;font-size:14px;font-weight:600;color:var(--ink)}
 .fullnote{background:color-mix(in srgb,var(--bad) 10%,transparent);color:var(--bad);border-radius:14px;padding:10px 12px;font-weight:700;text-align:center}
 .chip.warn{background:color-mix(in srgb,var(--amber) 22%,transparent);color:color-mix(in srgb,var(--amber) 55%,var(--ink))}

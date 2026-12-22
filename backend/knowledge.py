@@ -37,10 +37,15 @@ RULES = [
     ("P1", ["no_active_booking", "balance_ok", "within_horizon", "earlier_promises_safe", "chance_high_enough"],
      "can_promise"),
     ("P2", ["promise_due", "spot_available"], "assign_spot"),
-    ("P3", ["promise_due", "no_spot_available", "noshow_likely"], "release_held_spot"),
+    ("P3", ["promise_due", "no_spot_available", "driver_was_asked", "noshow_likely"], "release_held_spot"),
     ("P4", ["release_held_spot"], "assign_spot"),
     ("P5", ["past_grace", "not_assigned"], "promise_failed"),
     ("P6", ["promise_failed"], "compensate"),
+    # "somebody stands on my spot": a fact about one spot tells us something about another one
+    ("T1", ["reported_taken", "car_identified"], "its_own_spot_empty"),
+    ("T2", ["its_own_spot_empty", "type_allowed"], "swap_allowed"),
+    ("T3", ["swap_allowed"], "move_driver"),
+    ("T4", ["reported_taken", "spot_available"], "move_driver"),
 ]
 
 
@@ -127,14 +132,17 @@ def decide_promise(chance_ok, no_active, balance_ok, within_horizon, earlier_saf
     return kb.holds("can_promise"), kb
 
 
-def decide_release(promise_due, spot_available, noshow_likely):
-    """May a waiting promise take a held spot whose driver will almost surely not come? (rules P2-P4)"""
+def decide_release(promise_due, spot_available, noshow_likely, was_asked):
+    """May a waiting promise take a held spot whose driver will almost surely not come? Only after
+    that driver was asked and had time to answer. (rules P2-P4)"""
     facts = set()
     if promise_due:
         facts.add("promise_due")
     facts.add("spot_available" if spot_available else "no_spot_available")
     if noshow_likely:
         facts.add("noshow_likely")
+    if was_asked:
+        facts.add("driver_was_asked")
     kb = KnowledgeBase(facts).infer()
     return kb.holds("release_held_spot"), kb
 
@@ -144,6 +152,13 @@ def decide_failure(past_grace, assigned):
     facts = {name for name, v in (("past_grace", past_grace), ("not_assigned", not assigned)) if v}
     kb = KnowledgeBase(facts).infer()
     return kb.holds("promise_failed"), kb
+
+
+def decide_taken(car_identified, type_allowed, spot_available):
+    """A driver reports that a car stands on their spot (rules T1-T4)."""
+    facts = {"reported_taken"} | {name for name, v in (("car_identified", car_identified), ("type_allowed", type_allowed),
+                                                       ("spot_available", spot_available)) if v}
+    return KnowledgeBase(facts).infer()
 
 
 def decide_gate(has_hold, registered_by_guard, inside, confidence=None, guard_confirmed=False,
