@@ -296,14 +296,15 @@ def create(conn, now, models, user_id, T):
         p = after[-1]                                        # the share of futures in which this promise is kept
         safe = not w["promises"] or no_harm(_simulate(w, now, [], [])["promises"], after, theta)
     regular_price = parking.price_at(conn)(T)
-    balance_ok = user["balance"] >= parking.MIN_BALANCE or user["role"] == "vip"   # leadership: free VIP spots
+    need = parking.balance_needed(regular_price, 1.0)        # the promise becomes a hold at a busy time
+    balance_ok = user["balance"] >= need or user["role"] == "vip"   # leadership: free VIP spots
     ok, kb = knowledge.decide_promise(p >= theta, not has_active, balance_ok, in_horizon, safe)
     if not ok:
         # which premise of rule P1 failed (in the rule's order), as the reason shown to the driver
         codes = {"no_active_booking": "one_booking", "balance_ok": "low_balance", "within_horizon": "too_far",
                  "earlier_promises_safe": "promises_full", "chance_high_enough": "low_chance"}
         missing = [premise for premise in knowledge.premises("P1") if not kb.holds(premise)]
-        raise parking.ParkingError(codes[missing[0]], missing=missing, p=round(p, 3), theta=theta)
+        raise parking.ParkingError(codes[missing[0]], missing=missing, p=round(p, 3), theta=theta, need=need)
     conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, eta_at, base_rate,"
                  " role, kind, promised_at, p_accept, risk, locked_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                  (user_id, user["plate"], None, "app", "promise", now, T, 0, user["role"], "promise", now,
@@ -427,10 +428,9 @@ def tick(conn, now, models):
             ok, kb = knowledge.decide_release(True, False, p >= RELEASE_P, silent(h, now))
             if ok:
                 minutes = (now - h["created_at"]) / 60
-                cost = 0.0 if h["free"] else pricing.hold_cost(h["base_rate"], minutes)
+                cost = parking._charge(conn, h, 0.0 if h["free"] else pricing.hold_cost(h["base_rate"], minutes))
                 conn.execute("UPDATE bookings SET status='released', released_at=?, left_at=?, hold_cost=? WHERE id=?",
                              (now, now, cost, h["id"]))
-                parking._charge(conn, h, cost)
                 log(conn, now, "released", plate=h["plate"], spot=h["spot_id"], p=min(99, round(p * 100)), to=b["plate"])
                 _convert(conn, now, b, h["spot_id"])
                 changed = True

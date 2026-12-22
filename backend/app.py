@@ -248,6 +248,7 @@ def state(user_id, role="admin"):
                 my["live_minutes"] = int(mins)
                 my["live_cost"] = pricing.hold_cost(r["base_rate"], mins)
                 my["mult"] = pricing.hold_mult(int(mins))
+                my["cancel_cost"] = parking.cancel_cost(r, now)          # said on the button before anybody presses it
                 route = search.best_spots(spot_dicts(), {r["spot_id"]}, lambda s: True, limit=1)   # A*: gate -> my spot
                 my["route"] = route[0]["path"] if route else None
                 # "are you still coming?": the question stands while a promise waits

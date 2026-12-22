@@ -6,7 +6,8 @@ Agreed rules (decisions are inferred by the Knowledge module, knowledge.py):
 - One driver has at most one active booking or promise (promises.py).
 - VIP spots are for leadership and guests and are free of charge;
   disabled spots for drivers with that status; staff spots for staff.
-- Booking needs enough virtual balance (except free VIP spots): at least 2 GEL.
+- Booking needs enough virtual balance (except free VIP spots): at least 2 GEL, and at least the price of
+  holding the spot for the whole hour. So a booking can never leave a debt.
 - The exit barrier opens only when nothing is left to pay (rules X1-X5): the stay
   is free, or paid in the app, or the app balance is charged at the exit, or the
   guard confirms cash. After paying in the app there are 15 minutes to drive out.
@@ -18,6 +19,7 @@ Agreed rules (decisions are inferred by the Knowledge module, knowledge.py):
   comes gets in once if a spot is free (knowledge rule G7).
 - Payment is simulated: the app balance is virtual, and cash is a button of the guard.
 """
+import math
 import re
 import json
 
@@ -28,7 +30,7 @@ import knowledge
 import pricing
 import search
 
-MIN_BALANCE = 2.0          # GEL needed to book a paid spot
+MIN_BALANCE = 2.0          # GEL needed to book a paid spot, even when holding it is cheaper
 LEAD_MIN = 15              # a promise gets its spot this many minutes before the arrival time
 CAMERA_THRESHOLD = 0.8
 
@@ -88,20 +90,35 @@ def allowed_types(user):
     return [t for t in ("regular", "vip", "staff", "disabled") if can_use(user, {"type": t})]
 
 
+def balance_needed(price, lot_load):
+    """What a driver must have to book a paid spot: the price of the longest possible hold (60 minutes)."""
+    return max(MIN_BALANCE, math.ceil(pricing.hold_cost(price * pricing.hold_pct(lot_load), pricing.MAX_HOLD_MIN) * 100 - 1e-6) / 100)
+
+
 def _charge(conn, b, total):
-    """Take the amount from the driver's virtual balance (simulated payment)."""
-    if b["user_id"] and total > 0 and not b["free"]:
-        conn.execute("UPDATE users SET balance = balance - ? WHERE id=?", (total, b["user_id"]))
+    """Take a finished hold from the driver's virtual balance (simulated payment) and return what was taken:
+    never more than there is, so nobody ends up with a debt."""
+    if not b["user_id"] or total <= 0 or b["free"]:
+        return 0.0 if b["free"] else total
+    have = conn.execute("SELECT balance FROM users WHERE id=?", (b["user_id"],)).fetchone()["balance"]
+    total = min(total, max(0.0, have))
+    conn.execute("UPDATE users SET balance = balance - ? WHERE id=?", (total, b["user_id"]))
+    return total
+
+
+def cancel_cost(b, now):
+    """What cancelling this hold costs at the moment `now` (free in the first 2 minutes)."""
+    minutes = (now - b["created_at"]) / 60
+    return 0.0 if minutes <= pricing.FREE_CANCEL_MIN or b["free"] else pricing.hold_cost(b["base_rate"], minutes)
 
 
 def expire_holds(conn, now):
     """Cancel holds older than 60 minutes and charge the full hour of holding."""
     limit = now - pricing.MAX_HOLD_MIN * 60
     for b in conn.execute("SELECT * FROM bookings WHERE status='hold' AND created_at<=?", (limit,)).fetchall():
-        cost = 0.0 if b["free"] else pricing.hold_cost(b["base_rate"], pricing.MAX_HOLD_MIN)
+        cost = _charge(conn, b, 0.0 if b["free"] else pricing.hold_cost(b["base_rate"], pricing.MAX_HOLD_MIN))
         conn.execute("UPDATE bookings SET status='expired', hold_cost=?, left_at=? WHERE id=?",
                      (cost, b["created_at"] + pricing.MAX_HOLD_MIN * 60, b["id"]))
-        _charge(conn, b, cost)
         log(conn, now, "expired", spot=b["spot_id"], plate=b["plate"], cost=round(cost, 2))
     conn.commit()
 
@@ -119,13 +136,15 @@ def book(conn, now, user_id, spot_id, eta_min=None):
     has_active = bool(conn.execute("SELECT 1 FROM bookings WHERE user_id=? AND status IN ('hold','parked','promise')",
                                    (user_id,)).fetchone())
     spot_free = not conn.execute("SELECT 1 FROM bookings WHERE spot_id=? AND status IN ('hold','parked')", (spot_id,)).fetchone()
-    ok, kb = knowledge.decide_booking(user, spot, spot_free, has_active, user["balance"] >= MIN_BALANCE)
+    price, lot_load = price_at(conn)(now), load(conn)
+    need = balance_needed(price, lot_load)
+    ok, kb = knowledge.decide_booking(user, spot, spot_free, has_active, user["balance"] >= need)
     if not ok:
         # which premise of rule R9 (can_book) failed, in the order a driver would fix them
         missing = [p for p in ("type_allowed", "spot_free", "no_active_booking", "balance_ok") if not kb.holds(p)]
-        raise ParkingError(WHY_CODES.get(missing[0], "not_allowed"), missing=missing, type=spot["type"])
+        raise ParkingError(WHY_CODES.get(missing[0], "not_allowed"), missing=missing, type=spot["type"], need=need)
     free = kb.holds("free_of_charge")
-    base = 0.0 if free else price_at(conn)(now) * pricing.hold_pct(load(conn))
+    base = 0.0 if free else price * pricing.hold_pct(lot_load)
     eta_at = now + eta_min * 60 if eta_min else None
     conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at,"
                  " eta_at, base_rate, free, role, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -139,10 +158,8 @@ def cancel(conn, now, user_id):
     b = conn.execute("SELECT * FROM bookings WHERE user_id=? AND status='hold'", (user_id,)).fetchone()
     if not b:
         raise ParkingError("no_hold")
-    minutes = (now - b["created_at"]) / 60
-    cost = 0.0 if minutes <= pricing.FREE_CANCEL_MIN or b["free"] else pricing.hold_cost(b["base_rate"], minutes)
+    cost = _charge(conn, b, cancel_cost(b, now))
     conn.execute("UPDATE bookings SET status='cancelled', hold_cost=?, left_at=? WHERE id=?", (cost, now, b["id"]))
-    _charge(conn, b, cost)
     log(conn, now, "cancelled", spot=b["spot_id"], plate=b["plate"], cost=round(cost, 2))
     conn.commit()
 
