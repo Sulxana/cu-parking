@@ -41,6 +41,7 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python backend\make_cert.py      # ერთხელ: HTTPS სერტიფიკატი ტელეფონის კამერისთვის
 .venv\Scripts\python backend\train_camera.py   # კამერის გაწვრთნა photos/ ფოლდერიდან
+.venv\Scripts\python backend\evaluate_camera.py # არჩევითი, ~20 წთ: კამერის ჯვარედინი შემოწმება
 .venv\Scripts\python backend\app.py
 ```
 
@@ -67,7 +68,7 @@ python -m venv .venv
 | `backend/ml.py` | **AI · ML:** დატვირთვის პროგნოზი და ყოველი მდგარი მანქანის გასვლის დრო (k-NN), მოსვლების სიხშირე |
 | `backend/optimize.py` | **AI · Optimization:** საათობრივი ფასი (hill climbing) |
 | `backend/nlp.py` | **AI · NLP:** ჯავშანი, დაპირება და კითხვები ტექსტით (Naive Bayes) |
-| `backend/vision.py`, `train_camera.py` | **AI · Neural Networks:** სათამაშო მანქანის ამოცნობა (CNN) |
+| `backend/vision.py`, `train_camera.py`, `evaluate_camera.py` | **AI · Neural Networks:** სათამაშო მანქანის ამოცნობა (CNN) |
 | `backend/simulate.py` | დღის სიმულაცია: ერთი და იგივე დღე ახლანდელი წესებით და დაპირებებით |
 | `backend/data_gen.py` | ერთი სიმულირებული სამყარო: 8 კვირის ვიზიტები, საიდანაც ყველა მოდელი სწავლობს |
 | `backend/clock.py` | დემოს აჩქარებული საათი; გადატვირთვის შემდეგ იქიდან გრძელდება |
