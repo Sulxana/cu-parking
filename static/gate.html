@@ -110,22 +110,24 @@ const $ = id => document.getElementById(id);
 const store = { get(k, d) { try { return localStorage.getItem(k) ?? d } catch (e) { return d } }, set(k, v) { try { localStorage.setItem(k, v) } catch (e) {} } };
 const lang = store.get('cu-lang', 'ka');
 const T = {
-  ka: { title: 'შლაგბაუმის კამერა', enter: 'შესვლა', exit: 'გასვლა', start: 'კამერის ჩართვა', hint: 'დადე ტელეფონი სადგამზე და მიმართე ზოლს, საიდანაც მანქანა შემოდის.',
+  ka: { title: 'შლაგბაუმის კამერა', enter: 'შესვლა', exit: 'გასვლა', start: 'კამერის ჩართვა', hint: 'დადგი ტელეფონი სადგამზე და მიმართე ზოლისკენ, სადაც მანქანა ჩერდება.',
     https: 'კამერა მხოლოდ HTTPS-ით მუშაობს. გახსენი https://<კომპიუტერის IP>:5443/gate', live: 'ცოცხლად', waiting: 'მანქანას ველოდები…', waitSub: 'კამერა ყოველ წამს ამოწმებს ზოლს',
     looking: 'ვამოწმებ…', welcome: 'შემობრძანდით, {n}!', welcomeG: 'შემობრძანდით!', spot: 'ადგილი {s}', bye: 'ნახვამდის, {n}!', byeG: 'ნახვამდის!', pay: 'ღირებულება {m}', booth: 'გადახდა ჯიხურთან',
-    nobook: 'ჯავშანი არ არის', nobookSub: 'შლაგბაუმი დაკეტილია · ჯერ დაჯავშნე აპში', inside: 'უკვე შიგნითაა', notin: 'ეს მანქანა შიგნით არ არის', unsure: 'კამერა ეჭვობს · {c}%', unsureSub: 'დაცვამ უნდა დაადასტუროს',
+    nobook: 'ჯავშანი არ არის', nobookSub: 'შლაგბაუმი დაკეტილია · ჯერ დაჯავშნე აპში', inside: 'უკვე შიგნითაა', wait: 'ცოტა დაიცადე', gone: 'თავისუფალი ადგილი არ არის', notin: 'ეს მანქანა შიგნით არ არის', unsure: 'კამერა ეჭვობს · {c}%', unsureSub: 'დაცვამ უნდა დაადასტუროს',
     confirm: 'დაცვამ დაადასტურა — გაღება', loading: 'მოდელი იტვირთება…', nomodel: 'კამერის მოდელი არ არის', empty: 'ცარიელი ზოლი', model: 'CNN · სიზუსტე {a}%', back: 'აპში დაბრუნება', err: 'სერვერთან კავშირი არ არის',
-    early: '{m} წთ-ით ადრე', late: '{m} წთ-ით დაგვიანებით', ontime: 'დროზე' },
-  en: { title: 'Barrier camera', enter: 'Entry', exit: 'Exit', start: 'Turn camera on', hint: 'Put the phone on a stand and point it at the lane the car comes in by.',
+    early: '{m} წთ-ით ადრე', late: '{m} წთ-ით გვიან', ontime: 'დროზე', fused: 'კამერა {r}% → მოლოდინთან ერთად {c}%' },
+  en: { title: 'Barrier camera', enter: 'Entry', exit: 'Exit', start: 'Turn camera on', hint: 'Put the phone on a stand and point it at the lane where cars stop.',
     https: 'The camera needs HTTPS. Open https://<computer IP>:5443/gate', live: 'Live', waiting: 'Waiting for a car…', waitSub: 'The camera checks the lane every second',
     looking: 'Checking…', welcome: 'Welcome, {n}!', welcomeG: 'Welcome!', spot: 'Spot {s}', bye: 'Goodbye, {n}!', byeG: 'Goodbye!', pay: 'Total {m}', booth: 'Pay at the booth',
-    nobook: 'No booking', nobookSub: 'The barrier stays closed · book in the app first', inside: 'Already inside', notin: 'This car is not inside', unsure: 'Camera unsure · {c}%', unsureSub: 'Security must confirm',
+    nobook: 'No booking', nobookSub: 'The barrier stays closed · book in the app first', inside: 'Already inside', wait: 'Please wait a little', gone: 'No free spot', notin: 'This car is not inside', unsure: 'Camera unsure · {c}%', unsureSub: 'Security must confirm',
     confirm: 'Security confirmed — open', loading: 'Model is loading…', nomodel: 'No camera model', empty: 'Empty lane', model: 'CNN · accuracy {a}%', back: 'Back to the app', err: 'No connection to the server',
-    early: '{m} min early', late: '{m} min late', ontime: 'on time' },
+    early: '{m} min early', late: '{m} min late', ontime: 'on time', fused: 'camera {r}% → with expected cars {c}%' },
 }[lang] || {};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const t = (k, p = {}) => (T[k] ?? k).replace(/\{(\w+)\}/g, (_, n) => esc(p[n]));
 const kb = k => (I18N[lang] || I18N.ka)['kb_' + k] || k;
+const app = (k, p = {}) => ((I18N[lang] || I18N.ka)[k] || k).replace(/\{(\w+)\}/g, (_, n) => esc(p[n]));      // texts shared with the app
+const hm = ts => new Date(ts * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const money = v => (Math.round((+v || 0) * 100) / 100).toFixed(2).replace('.', lang === 'ka' ? ',' : '.') + ' ₾';
 const post = async (url, data) => (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })).json();
 
@@ -184,7 +186,9 @@ function showSeen(v) {
   const box = $('seen'); box.hidden = false;
   const pct = Math.round(v.confidence * 100);
   box.innerHTML = `<div class="row"><b>${v.plate ? `<span class="plate">${esc(v.plate)}</span>` : t('empty')}</b><span>${pct}%</span></div>
-    <div class="bar"><i style="width:${pct}%;background:${v.confidence >= .8 ? 'var(--ok)' : 'var(--amber)'}"></i></div>`;
+    <div class="bar"><i style="width:${pct}%;background:${v.confidence >= .8 ? 'var(--ok)' : 'var(--amber)'}"></i></div>${
+      v.raw_confidence != null && (v.raw_label !== v.label || Math.abs(v.raw_confidence - v.confidence) > .03)
+        ? `<div style="font-size:12.5px;color:#c9cdd3;margin-top:5px">${t('fused', { r: Math.round(v.raw_confidence * 100), c: pct })}</div>` : ''}`;
 }
 
 /* show what the gate rules (knowledge base) decided */
@@ -200,7 +204,13 @@ function show(g, driver) {
     status('ask', t('unsure', { c: Math.round(g.confidence * 100) }), `${plate} · ${t('unsureSub')}`, `${why}<button type="button" class="btn ok" id="okBtn" style="margin-top:8px">${t('confirm')}</button>`);
     $('okBtn').onclick = confirmOpen;
   }
-  else { chime(false); barrier(false); status('bad', t({ no_booking: 'nobook', already_inside: 'inside', not_inside: 'notin' }[g.reason] || 'nobook'), `${plate} · ${g.reason === 'no_booking' ? t('nobookSub') : esc(g.spot || '')}`, why); }
+  else {
+    chime(false); barrier(false);
+    const title = { no_booking: 'nobook', already_inside: 'inside', not_inside: 'notin', promise_wait: 'wait', released: 'gone' }[g.reason] || 'nobook';
+    const sub = g.reason === 'no_booking' ? t('nobookSub') : g.reason === 'promise_wait' ? app('r_promise_wait', { t: hm(g.assign_at) })
+      : g.reason === 'released' ? app('r_released') : esc(g.spot || '');
+    status('bad', t(title), `${plate} · ${sub}`, g.reason === 'promise_wait' ? '' : why);
+  }
 }
 
 async function confirmOpen() {
@@ -258,7 +268,7 @@ document.addEventListener('visibilitychange', async () => {
 });
 
 fetch('/api/camera/status').then(r => r.json()).then(s => {
-  const a = s.report && (s.report.accuracy ?? s.report.test_accuracy);
+  const a = s.report && (s.report.cv_accuracy ?? s.report.accuracy);      // cross-validated: photos it never trained on
   $('model').textContent = a != null ? t('model', { a: Math.round(a * (a <= 1 ? 100 : 1)) }) : '';
 }).catch(() => {});
 setMode(mode);

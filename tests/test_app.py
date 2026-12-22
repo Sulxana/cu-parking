@@ -399,3 +399,30 @@ def test_nlp_promise_late_and_leave_by_text(c):
     r = c.post("/api/nlp", json={"user_id": 4, "text": "14:00-მდე ვრჩები"}).get_json()     # Ana is parked
     assert r["reply"] == "nlp_leave"
     assert nlp.cross_validate()[0] > 0.6                                                  # honest accuracy on unseen phrases
+
+
+# ---------------- camera + who is expected (Bayes at the gate) ----------------
+
+def test_camera_fusion_asks_the_guard_instead_of_trusting_a_confident_mistake():
+    fuse = uncertainty.fuse_camera
+    # a warm lamp makes the expected red car (car2) look like the blue truck (car1), 95% sure
+    p = fuse({"car1": .95, "car2": .04, "car3": .005, "none": .005}, {"car2": 1.0})
+    assert max(p.values()) < .8
+    # an unclear picture of the expected car becomes sure enough
+    assert fuse({"car1": .28, "car2": .70, "car3": .01, "none": .01}, {"car2": 1.0})["car2"] >= .8
+    # a clear picture of a car nobody expects is still that car (the gate then says "no booking")
+    assert fuse({"car1": .99, "car2": .01, "car3": 0, "none": 0}, {"car2": 1.0})["car1"] >= .8
+    # an empty lane stays an empty lane
+    assert fuse({"car1": .02, "car2": .02, "car3": 0, "none": .96}, {"car1": 1.0})["none"] >= .8
+
+
+def test_camera_endpoint_reports_picture_and_expectation(c, monkeypatch):
+    seen = {"label": "car1", "plate": "AA-001-AA", "confidence": .95, "top": [],
+            "probs": {"car1": .95, "car2": .04, "car3": .005, "none": .005}}
+    monkeypatch.setattr(A.recogniser, "model", object())
+    monkeypatch.setattr(A.recogniser, "predict", lambda image: dict(seen, probs=dict(seen["probs"])))
+    c.post("/api/book", json={"user_id": 2, "spot_id": free_regular(c)[0]})        # Nino (car2) is expected
+    r = c.post("/api/camera", json={"image": "x", "gate": "enter", "act": True}).get_json()
+    v = r["vision"]
+    assert v["raw_confidence"] == .95 and v["confidence"] < .8 and v["expected"] == ["BB-002-BB"]
+    assert not r["gate"]["open"]                                                   # the barrier stays closed

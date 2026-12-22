@@ -18,6 +18,9 @@
    security must confirm the plate.
 """
 import math
+import zlib
+
+import numpy as np
 
 PRIOR_SHOW = (4.0, 1.0)
 PRIOR_ONTIME = (3.0, 1.0)
@@ -62,20 +65,50 @@ def release_minute(p_show, eta_minutes, threshold=0.9, limit=60):
     return None
 
 
-def sample_arrival_minute(rng, now_min, eta_minutes):
-    """Arrival minute (since the booking) of a driver who will come but is not here at now_min:
+def sample_arrival_minutes(rng, n, now_min, eta_minutes):
+    """n arrival minutes (since the booking) of a driver who will come but is not here at now_min:
     the logistic arrival distribution, conditioned on 'later than now'."""
     centre = eta_minutes if eta_minutes is not None else DEFAULT_ETA
     f_now = arrival_cdf(now_min, eta_minutes)
-    u = f_now + (1 - f_now) * rng.random()
-    u = min(max(u, 1e-9), 1 - 1e-9)
-    return centre + SPREAD * math.log(u / (1 - u))
+    u = np.clip(f_now + (1 - f_now) * rng.random(n), 1e-9, 1 - 1e-9)
+    return centre + SPREAD * np.log(u / (1 - u))
+
+
+# ---------------------------------------------------------------------------
+# 5. Camera + expectation: Bayes' rule at the gate
+# ---------------------------------------------------------------------------
+UNEXPECTED_WEIGHT = 1 / 8      # assumption: a car nobody expects is 8 times less likely to stand at the gate now
+
+
+def fuse_camera(probs, expected, none_label="none"):
+    """The network says how much the picture looks like each car; we also know who is expected.
+        P(car | picture, expectations)  is proportional to  P(car | picture) * weight(car)
+    (Bayes' rule: the network was trained with balanced classes, so its output is the likelihood
+    part). weight = 1 for a car with a held spot, less for a promise still waiting, 1/8 for a car
+    nobody expects; the empty lane needs no booking (1). A clear picture still decides alone; an
+    unclear one is resolved by who is expected; and a confident mistake (a warm lamp turns the blue
+    truck red) drops below 80%, so the guard is asked instead of the barrier opening for the wrong car.
+    probs: {label: softmax}, expected: {label: 0..1}. Returns {label: probability}."""
+    raw = {}
+    for lab, p in probs.items():
+        w = 1.0 if lab == none_label else UNEXPECTED_WEIGHT + (1 - UNEXPECTED_WEIGHT) * expected.get(lab, 0.0)
+        raw[lab] = p * w
+    total = sum(raw.values()) or 1.0
+    return {lab: v / total for lab, v in raw.items()}
 
 
 # ---------------------------------------------------------------------------
 # 4. Will there be a spot for me at time T?  Approximate inference by sampling.
 # ---------------------------------------------------------------------------
-def availability(world, now, my_types, times, rng, n=400, wait_min=5, lead_min=15, extra_promise=None):
+def stream(seed, *key):
+    """A random stream of its own for every car, promise and hour ("common random numbers").
+    The same question asked twice, or asked with one more promise in the yard, is then answered by
+    looking at the same imagined futures: the chance shown in the offer, the chance of the promise and
+    the later risk agree, and a difference between two answers comes from the facts, never from luck."""
+    return np.random.default_rng([seed & 0xFFFFFFFF] + [zlib.crc32(repr(k).encode()) for k in key])
+
+
+def availability(world, now, my_types, times, seed=0, n=400, wait_min=5, lead_min=15, extra=None):
     """P(a spot this driver may use is free by T + wait) for every T in `times`.
 
     The future is uncertain in many ways at once, so instead of a formula we
@@ -90,78 +123,71 @@ def availability(world, now, my_types, times, rng, n=400, wait_min=5, lead_min=1
       - other drivers keep arriving at the historical rate and take free spots; a driver
         who books "now" holds the spot for a while before arriving (0-30 min), so they
         claim it that much earlier.
-    world: spots {id: type}, parked [(spot, leave_sampler)],
-           holds [(spot, p_come, arrive_sampler, stay_sampler, free_if_noshow)],
-           promises [(T, types, p_come, stay_sampler)], rate(ts) per minute,
-           walkin_stay(rng, ts) in minutes.
-    extra_promise: (T, types, p_come, stay_sampler) treated like a given promise
-           (to check that accepting it keeps the earlier promises safe).
-    Returns {"p": [P for each T], "promises": [success share of each given promise]}.
+    world: spots {id: type},
+           parked   [(spot, key, leave(rng, n) -> timestamps)],
+           holds    [(spot, key, p_come, arrive(rng, n) -> timestamps, stay(rng, n) -> minutes, free_if_noshow)],
+           promises [(T, types, key, p_come, stay(rng, n) -> minutes)], the earlier given first,
+           rate(ts) per minute, walkin_stay(rng, ts, n) in minutes.
+    extra: one more promise (same tuple) treated as given last; its own success is the last number.
+    Returns {"p": [P for each T], "promises": [share of futures in which each promise is kept]}.
     """
     import heapq
+    lead, wait = lead_min * 60, wait_min * 60
     times = list(times)
-    horizon = max(times + [p[0] for p in world["promises"]] + [extra_promise[0] if extra_promise else now]) + wait_min * 60
-    promises = list(world["promises"]) + ([extra_promise] if extra_promise else [])
-    hits = [0] * len(times)
-    kept = [0] * len(promises)
-    # competing arrivals: a Poisson count per hour bucket, uniform inside it
-    buckets = []
-    t = now
-    while t < horizon - lead_min * 60:
-        end = min(horizon - lead_min * 60, (t // 3600 + 1) * 3600)
-        buckets.append((t, end, world["rate"](t) * (end - t) / 60))
-        t = end
-    for _ in range(n):
-        occupied = {}                                       # spot -> when it becomes free in this future
-        for sid, leave_sampler in world["parked"]:
-            occupied[sid] = leave_sampler(rng)
-        for sid, p_come, arrive_sampler, stay_sampler, free_if_noshow in world["holds"]:
-            if rng.random() < p_come:
-                a = arrive_sampler(rng)
-                occupied[sid] = a + stay_sampler(rng, a) * 60
-            else:
-                occupied[sid] = free_if_noshow
-        heaps = {}
-        for sid, typ in world["spots"].items():
-            heaps.setdefault(typ, []).append(max(now, occupied.get(sid, now)))
-        for h in heaps.values():
-            heapq.heapify(h)
-        events = []                                         # (claim time, order, kind, index)
-        for i, (T, types, p_come, stay_sampler) in enumerate(promises):
-            events.append((T - lead_min * 60, 0, "promise", i))
-        for a, b, lam in buckets:
-            for _ in range(rng.poisson(lam)):
-                arrive = a + rng.random() * (b - a)
-                events.append((arrive - rng.random() * 30 * 60, 1, "walkin", arrive))
-        for j, T in enumerate(times):
-            events.append((T - lead_min * 60, 2, "ask", j))
-        events.sort()
-        for claim, _, kind, i in events:          # i: promise/ask index, or a walk-in's arrival time
-            if kind == "ask":
-                T = times[i]
-                best = min((heaps[t][0] for t in my_types if heaps.get(t)), default=None)
-                if best is not None and best <= T + wait_min * 60:
-                    hits[i] += 1
+    promises = list(world["promises"]) + ([extra] if extra else [])
+    last = max(times + [p[0] for p in promises], default=now) - lead           # nothing after this moment matters
+    # when each spot becomes free, in all n futures at once
+    free_at = {}
+    for sid, key, leave in world["parked"]:
+        free_at[sid] = leave(stream(seed, "car", key), n)
+    for sid, key, p_come, arrive, stay, free_if_noshow in world["holds"]:
+        rng = stream(seed, "hold", key)
+        comes = rng.random(n) < p_come
+        free_at[sid] = np.where(comes, arrive(rng, n) + stay(rng, n) * 60, free_if_noshow)
+    yard = {}
+    for sid, typ in world["spots"].items():
+        yard.setdefault(typ, []).append(np.maximum(now, free_at[sid]) if sid in free_at else np.full(n, float(now)))
+    yard = {typ: np.sort(np.array(rows), axis=0).T.tolist() for typ, rows in yard.items()}   # sorted = already a heap
+    # competing drivers: a Poisson count for every clock hour, spread evenly inside it
+    walkins = [[] for _ in range(n)]
+    hour = now - now % 3600
+    while hour < last + 30 * 60:
+        rng = stream(seed, "hour", int(hour))
+        counts = rng.poisson(world["rate"](hour) * 60, n)
+        m = int(counts.sum())
+        arrive = hour + rng.random(m) * 3600
+        claim = arrive - rng.random(m) * 30 * 60
+        leave = arrive + world["walkin_stay"](rng, hour, m) * 60
+        for f, c, l in zip(np.repeat(np.arange(n), counts).tolist(), claim.tolist(), leave.tolist()):
+            if now <= c <= last:                            # claims before now are already bookings we can see
+                walkins[f].append((c, 1, l))
+        hour += 3600
+    # what each promised driver will do, if the spot is there
+    plans = []
+    for T, types, key, p_come, stay in promises:
+        rng = stream(seed, "promise", key)
+        comes, arrive = rng.random(n) < p_come, T + rng.normal(2, 6, n) * 60
+        plans.append((comes.tolist(), arrive.tolist(), (stay(rng, n) * 60).tolist()))
+    fixed = [(p[0] - lead, 0, i) for i, p in enumerate(promises)] + [(T - lead, 2, j) for j, T in enumerate(times)]
+    hits, kept = [0] * len(times), [0] * len(promises)
+    for f in range(n):
+        heaps = {typ: rows[f] for typ, rows in yard.items()}
+        regular = heaps.get("regular")
+        for claim, kind, x in sorted(fixed + walkins[f]):   # kind: 0 promise, 1 other driver, 2 question
+            if kind == 1:
+                if regular and regular[0] <= claim:
+                    heapq.heapreplace(regular, x)           # x: when that driver leaves again
                 continue
-            if kind == "walkin":
-                h = heaps.get("regular")
-                if h and h[0] <= claim:
-                    heapq.heapreplace(h, i + world["walkin_stay"](rng, i) * 60)
+            T, types = (promises[x][0], promises[x][1]) if kind == 0 else (times[x], my_types)
+            best = min((heaps[t] for t in types if heaps.get(t)), key=lambda h: h[0], default=None)
+            if best is None or best[0] > T + wait:
+                continue                                    # in this future there is no spot in time
+            if kind == 2:
+                hits[x] += 1
                 continue
-            T, types, p_come, stay_sampler = promises[i]
-            cands = [t for t in types if heaps.get(t)]
-            if not cands:
-                continue
-            typ = min(cands, key=lambda t: heaps[t][0])
-            free_at = heaps[typ][0]
-            if free_at > T + wait_min * 60:
-                continue                                    # this promise fails in this future
-            kept[i] += 1
-            start = max(free_at, claim)
-            if rng.random() < p_come:
-                a = max(start, T + rng.normal(2, 6) * 60)
-                end = a + stay_sampler(rng, a) * 60
-            else:
-                end = start + 40 * 60                       # a no-show is released about 25 min after T
-            heapq.heapreplace(heaps[typ], end)
+            kept[x] += 1
+            comes, arrive, stay = plans[x]
+            start = max(best[0], claim)
+            # a promised driver who does not come: the spot is released about 25 min after T
+            heapq.heapreplace(best, max(start, arrive[f]) + stay[f] if comes[f] else start + 40 * 60)
     return {"p": [h / n for h in hits], "promises": [k / n for k in kept]}

@@ -14,16 +14,20 @@ Agreed rules (decisions are inferred by the Knowledge module, knowledge.py):
   A driver can say "I'm N minutes late" (the arrival time moves) or, once
   parked, "I'll leave at HH:MM" (optional; it sharpens the forecast).
 - A late driver whose spot was handed to a waiting promise and who still
-  comes gets in if a spot is free (knowledge rule G7).
+  comes gets in once if a spot is free (knowledge rule G7).
 - Payment is simulated: drivers pay from a virtual balance, guests at the booth.
 """
 import json
 
+from datetime import datetime
+
 from db import log
 import knowledge
 import pricing
+import search
 
 MIN_BALANCE = 2.0          # GEL needed to book a paid spot
+LEAD_MIN = 15              # a promise gets its spot this many minutes before the arrival time
 CAMERA_THRESHOLD = 0.8
 
 
@@ -44,7 +48,6 @@ def dynamic_on(conn):
 
 def price_at(conn):
     """Hourly parking price at a moment: the optimised price if dynamic pricing is on, else the table."""
-    from datetime import datetime
     table = tariffs(conn)
     dyn = {}
     if dynamic_on(conn):
@@ -76,6 +79,11 @@ def can_use(user, spot):
     """May this driver use this type of spot? (rules R1-R5 of the knowledge base)"""
     kb = knowledge.KnowledgeBase(knowledge.booking_facts(user, spot, True, False, True)).infer()
     return kb.holds("type_allowed")
+
+
+def allowed_types(user):
+    """Spot types this driver may use."""
+    return [t for t in ("regular", "vip", "staff", "disabled") if can_use(user, {"type": t})]
 
 
 def _charge(conn, b, total):
@@ -144,18 +152,20 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
     confirmed: security confirmed an uncertain camera reading.
     """
     plate = plate.strip().upper()
+    if confidence is not None and not 0 <= confidence <= 1:      # a broken reading (NaN) is no reading
+        confidence = 0.0
     inside = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone()
     b = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='hold'", (plate,)).fetchone()
     promise = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='promise'", (plate,)).fetchone()
-    # a late driver whose held spot was handed to a waiting promise in the last 3 hours
-    released = None if (b or promise) else conn.execute(
-        "SELECT * FROM bookings WHERE plate=? AND status='released' AND released_at>=? ORDER BY id DESC LIMIT 1",
-        (plate, now - 3 * 3600)).fetchone()
+    # a late driver whose held spot was handed to a waiting promise in the last 3 hours; only while that is
+    # the car's latest booking, so the right to enter without a new booking is used once
+    last = None if (inside or b or promise) else conn.execute(
+        "SELECT * FROM bookings WHERE plate=? AND created_by != 'history' ORDER BY id DESC LIMIT 1", (plate,)).fetchone()
+    released = last if last and last["status"] == "released" and last["released_at"] >= now - 3 * 3600 else None
     re_spot = None
     if released:
         user = conn.execute("SELECT * FROM users WHERE id=?", (released["user_id"],)).fetchone()
-        types = tuple(t for t in ("regular", "vip", "staff", "disabled") if user and can_use(user, {"type": t}))
-        re_spot = suggest_spot(conn, types or ("regular",))
+        re_spot = suggest_spot(conn, allowed_types(user) if user else ("regular",), special_first=True)
     ok, kb = knowledge.decide_gate(bool(b), False, bool(inside), confidence, confirmed,
                                    was_released=bool(released), spot_available=bool(re_spot))
     proof = [r for _, r, _ in kb.why("open_gate")] if ok else kb.why_not("open_gate")
@@ -166,7 +176,7 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
         log(conn, now, "gate_promise_wait", plate=plate)
         conn.commit()
         return {"open": False, "reason": "promise_wait", "plate": plate, "t": promise["eta_at"],
-                "risk": promise["risk"], "why": ["promise_wait"]}
+                "assign_at": promise["eta_at"] - LEAD_MIN * 60, "risk": promise["risk"], "why": ["promise_wait"]}
     if not b and not released:
         log(conn, now, "gate_denied", plate=plate)
         conn.commit()
@@ -182,10 +192,11 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
             conn.commit()
             return {"open": False, "reason": "released", "plate": plate, "why": proof}
         # rule G7: the handed-over driver still came and a spot is free -> in, to the best free spot
+        free = conn.execute("SELECT type FROM spots WHERE id=?", (re_spot,)).fetchone()["type"] == "vip"    # VIP spots are free
         conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, eta_at, base_rate,"
-                     " arrived_at, role, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     " arrived_at, free, role, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                      (released["user_id"], plate, re_spot, "app", "parked", now, released["eta_at"], 0, now,
-                      released["role"], "now"))
+                      int(free), released["role"], "now"))
         diff = round((now - released["eta_at"]) / 60) if released["eta_at"] else None
         log(conn, now, "entered", spot=re_spot, plate=plate, diff=diff, after_release=True)
         conn.commit()
@@ -218,14 +229,18 @@ def gate_exit(conn, now, plate):
             "minutes": round((now - b["arrived_at"]) / 60), "by_guard": b["created_by"] == "guard"}
 
 
-def suggest_spot(conn, allowed_types=("regular",)):
-    """Best free spot of the allowed types, found by the Search module (A*)."""
-    import search
+def rank_spots(conn, types, limit=3, special_first=True, fits=lambda s: True):
+    """Free spots of these types, best first, found by the Search module (A*).
+    special_first: a driver's own kind of spot (accessible, VIP, staff) comes before the regular ones."""
     busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
     spots = [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
               "pts": json.loads(r["pts"])} for r in conn.execute("SELECT * FROM spots")]
-    ranked = search.best_spots(spots, {s["id"] for s in spots} - busy,
-                               lambda s: s["type"] in allowed_types, limit=1)
+    return search.best_spots(spots, {s["id"] for s in spots} - busy, lambda s: s["type"] in types and fits(s), limit=limit,
+                             preferred=lambda s: special_first and s["type"] != "regular")
+
+
+def suggest_spot(conn, types=("regular",), special_first=True):
+    ranked = rank_spots(conn, types, limit=1, special_first=special_first)
     return ranked[0]["spot"] if ranked else None
 
 
@@ -240,12 +255,14 @@ def guard_register(conn, now, plate, guest_name, spot_id=None):
     if conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status IN ('hold','parked')", (plate,)).fetchone():
         raise ParkingError("plate_active")
     user = conn.execute("SELECT * FROM users WHERE plate=?", (plate,)).fetchone()
-    allowed = ("regular", "vip") if not user else tuple(t for t in ("regular", "vip", "staff", "disabled")
-                                                         if can_use(user, {"type": t}))
-    spot_id = spot_id or suggest_spot(conn, allowed)
+    # a driver's own kind of spot comes first; a guest gets the best one, regular or VIP
+    spot_id = spot_id or (suggest_spot(conn, allowed_types(user)) if user
+                          else suggest_spot(conn, ("regular", "vip"), special_first=False))
     if not spot_id:
         raise ParkingError("lot_full")
     spot = conn.execute("SELECT * FROM spots WHERE id=?", (spot_id,)).fetchone()
+    if not spot:
+        raise ParkingError("not_found")
     if conn.execute("SELECT 1 FROM bookings WHERE spot_id=? AND status IN ('hold','parked')", (spot_id,)).fetchone():
         raise ParkingError("spot_busy")
     free = spot["type"] == "vip"
@@ -272,7 +289,10 @@ def update_eta(conn, now, user_id, minutes):
     new_eta = base + minutes * 60
     if b["status"] == "hold" and new_eta > b["created_at"] + pricing.MAX_HOLD_MIN * 60:
         raise ParkingError("too_late", max=pricing.MAX_HOLD_MIN)      # the hold ends at 60 minutes anyway
-    conn.execute("UPDATE bookings SET eta_at=? WHERE id=?", (new_eta, b["id"]))
+    locked = b["locked_rate"]
+    if locked is not None and new_eta // 3600 != (b["eta_at"] or new_eta) // 3600:
+        locked = price_at(conn)(new_eta)                              # a promise fixes the price of its arrival hour: now another one
+    conn.execute("UPDATE bookings SET eta_at=?, locked_rate=? WHERE id=?", (new_eta, locked, b["id"]))
     log(conn, now, "late", plate=b["plate"], m=minutes)
     conn.commit()
     return {"eta": new_eta, "status": b["status"]}

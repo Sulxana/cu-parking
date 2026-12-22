@@ -133,14 +133,18 @@ class StayModel:
         """The stays still possible for a car that has been parked `elapsed_min` minutes."""
         return pool[pool > elapsed_min + 1]
 
-    def sample_leave(self, pool, arrive_ts, now, rng, declared=None):
-        """One random departure time (timestamp) for a car parked since arrive_ts."""
-        if declared and declared > now and rng.random() < .85:       # the driver told us; people are a bit late
-            return max(now + 60, declared + rng.normal(4, 8) * 60)
-        left = self.remaining(pool, (now - arrive_ts) / 60)
+    def sample_leaves(self, pool, arrive_ts, now, rng, n, declared=None):
+        """n possible departure times (timestamps) for a car parked since arrive_ts."""
+        left = np.sort(self.remaining(pool, (now - arrive_ts) / 60))
+        u, noise = rng.random(n), rng.normal(0, 5, n)
         if len(left) < 3:                                             # stayed longer than nearly everyone
-            return now + rng.exponential(30) * 60
-        return max(now + 60, arrive_ts + (rng.choice(left) + rng.normal(0, 5)) * 60)
+            t = now - 30 * 60 * np.log(1 - u)                         # exponential, 30 minutes on average
+        else:
+            t = arrive_ts + (left[(u * len(left)).astype(int)] + noise) * 60
+        if declared and declared > now:                               # the driver told us; people are a bit late
+            told = rng.random(n) < .85
+            t = np.where(told, declared + rng.normal(4, 8, n) * 60, t)
+        return np.maximum(now + 60, t)
 
     def predict_leave(self, pool, arrive_ts, now, declared=None):
         """Median departure and an 80% interval (timestamps), for the map and the dashboard."""

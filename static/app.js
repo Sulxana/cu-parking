@@ -383,7 +383,7 @@ function promiseSheet() {
          `<span class="chip">${t('why_free', { n: w.free_now })}</span>`].join('');
     const alts = [q.nearest, q.best].filter((a, i, arr) => a && a.t !== q.t && arr.findIndex(b => b && b.t === a.t) === i)
       .map(a => `<button type="button" class="alt" data-act="p-pick" data-t="${a.t}">${hm(a.t)}<small>${pctTxt(a.p)} · ${money(a.price)}${t('per_h')}</small></button>`).join('');
-    res = `<div class="pres mt16 ${q.ok ? 'ok' : 'bad'}"><div><p class="eyebrow" style="margin:0">${t(q.t - S.now > 20 * 3600 || new Date(q.t * 1000).getDate() !== new Date(S.now * 1000).getDate() ? 'p_tmr_at' : 'p_at', { t: hm(q.t) })}</p><p class="hero">${pctTxt(q.p)}</p></div><p class="mut" style="margin:0;text-align:right">${t(q.ok ? 'p_ok' : 'p_low', { th: pctTxt(q.theta) })}</p></div>
+    res = `<div class="pres mt16 ${q.ok ? 'ok' : 'bad'}"><div><p class="eyebrow" style="margin:0">${t(q.t - S.now > 20 * 3600 || new Date(q.t * 1000).getDate() !== new Date(S.now * 1000).getDate() ? 'p_tmr_at' : 'p_at', { t: hm(q.t) })}</p><p class="hero">${pctTxt(q.p)}</p></div><p class="mut" style="margin:0;text-align:right">${t(q.ok ? 'p_ok' : q.taken ? 'e_promises_full' : 'p_low', { th: pctTxt(q.theta) })}</p></div>
       ${curveSvg(q)}
       <div class="chips mt8">${why}</div>
       <p class="mut mt8">${t('p_price', { p: money(q.price), t: hm(q.t) })}</p>
@@ -543,7 +543,7 @@ function feed(n = 12) {
 function promiseRows(list) {
   return list.map(x => {
     const p = x.status === 'promise' ? (x.risk ?? x.p) : x.p, risky = x.status === 'promise' && p < .5;
-    const st = x.status === 'promise' ? t('ps_wait') : x.status === 'failed' ? t('ps_failed') : x.status === 'hold' ? t('ps_spot', { s: x.spot }) : t('ps_in', { s: x.spot });
+    const st = x.status === 'promise' ? t('ps_wait') : x.status === 'failed' ? t('ps_failed') : x.status === 'hold' ? t('ps_spot', { s: x.spot }) : x.status === 'done' ? t('ps_out') : t('ps_in', { s: x.spot });
     return `<div class="li"><div><span class="plate">${esc(x.plate)}</span><small>${esc(x.name || '')} · ${hm(x.t)} · ${st}</small></div><span class="badge ${risky || x.status === 'failed' ? 'bad' : x.status === 'promise' ? '' : 'ok'}">${x.status === 'failed' ? '✕' : pctTxt(p)}</span></div>`;
   }).join('') || `<p class="empty">${t('no_promises')}</p>`;
 }
@@ -561,17 +561,18 @@ function guardView() {
     else banner = `<div class="banner bad">✕ ${t(r.reason === 'already_inside' ? 'r_already' : 'r_nobook', { spot: r.spot })}</div>${why}`;
     if (r.open && r.after_release) banner = banner.replace('</div>', ` · ${t('r_after_release')}</div>`);
   }
-  if (r && r.kind === 'exit') banner = r.open ? `<div class="banner ok">✓ ${t('r_exit', { total: money(r.total) })}${r.booth ? ' · ' + t('paid_booth') : ''}</div>` : `<div class="banner bad">✕ ${t('r_notin')}</div>`;
+  if (r && r.kind === 'exit' && r.reason === 'confirm') banner = `<div class="confirm"><p class="h3" style="margin:0">${t('confirm_title', { c: Math.round(r.confidence * 100) })}</p><p class="mut">${esc(r.plate)} · ${t('r_confirm_exit')}</p><button type="button" class="btn acc full" data-act="confirm">${t('confirm_btn')}</button></div>`;
+  else if (r && r.kind === 'exit') banner = r.open ? `<div class="banner ok">✓ ${t('r_exit', { total: money(r.total) })}${r.booth ? ' · ' + t('paid_booth') : ''}</div>` : `<div class="banner bad">✕ ${t('r_notin')}</div>`;
   const free = S.spots.filter(s => s.status === 'free' && (s.type === 'regular' || s.type === 'vip'));
   const inside = S.parked_list.map(p => `<div class="li"><div><span class="plate">${esc(p.plate)}</span><small>${esc(p.spot_id)} · ${hm(p.arrived_at)}${p.created_by === 'guard' ? ' · ' + t('guest') : ''}</small></div><button type="button" class="li-btn" data-exit="${esc(p.plate)}">${t('exit')}</button></div>`).join('') || `<p class="empty">${t('no_cars')}</p>`;
   const st = camState.status || {}, seen = camState.seen;
-  const camCard = `<div class="card stack"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('cam_title')} · AI</p>${st.report && st.report.accuracy != null ? `<span class="badge">${t('cam_acc', { a: Math.round(st.report.accuracy * 100), n: st.report.images })}</span>` : ''}</div>
+  const camCard = `<div class="card stack"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('cam_title')} · AI</p>${st.report && (st.report.cv_accuracy ?? st.report.accuracy) != null ? `<span class="badge">${t('cam_acc', { a: Math.round((st.report.cv_accuracy ?? st.report.accuracy) * 100), n: st.report.images })}</span>` : ''}</div>
       ${!st.ready ? `<p class="mut">${t(st.error === 'no_model' ? 'cam_nomodel' : 'cam_loading')}</p>` : ''}
       <div class="cam-slot ${camState.stream ? 'on' : ''}" id="camSlot">${camState.stream ? '' : `<button type="button" class="btn ghost full" data-act="camon">${t('cam_on')}</button>`}</div>
       <div class="grid2"><button type="button" class="btn pri" data-act="scan-in" ${st.ready ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>${t('cam_scan_in')}</button><button type="button" class="btn ghost" data-act="scan-out" ${st.ready ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>${t('cam_scan_out')}</button></div>
       <label class="btn sm ghost full upl" for="camFile">${t('cam_upload')}<input id="camFile" type="file" accept="image/*" capture="environment" hidden></label>
       <a class="btn sm ghost full" href="/gate" style="text-decoration:none;text-align:center">${t('gate_cam')}</a>
-      ${seen ? `<div class="seen ${seen.plate ? '' : 'none'}"><b>${seen.plate ? esc(seen.plate) : t('cam_none')}</b><span>${t('cam_seen', { l: seen.label === 'none' ? t('label_none') : t('label_car', { n: seen.label.replace('car', '') }), c: Math.round(seen.confidence * 100) })}</span><div class="bar"><i style="width:${Math.round(seen.confidence * 100)}%;background:${seen.confidence >= .8 ? 'var(--ok)' : 'var(--amber)'}"></i></div></div>` : ''}</div>`;
+      ${seen ? `<div class="seen ${seen.plate ? '' : 'none'}"><b>${seen.plate ? esc(seen.plate) : t('cam_none')}</b><span>${t('cam_seen', { l: seen.label === 'none' ? t('label_none') : t('label_car', { n: seen.label.replace('car', '') }), c: Math.round(seen.confidence * 100) })}${seen.raw_confidence != null && (seen.raw_label !== seen.label || Math.abs(seen.raw_confidence - seen.confidence) > .03) ? ' · ' + t('cam_fused', { r: Math.round(seen.raw_confidence * 100) }) : ''}</span><div class="bar"><i style="width:${Math.round(seen.confidence * 100)}%;background:${seen.confidence >= .8 ? 'var(--ok)' : 'var(--amber)'}"></i></div></div>` : ''}</div>`;
   return camCard + `<div class="card stack"><p class="h3" style="margin:0">${t('gate')}</p>
       <input id="g-plate" class="plate-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AA-001-AA" aria-label="${t('plate')}">
       <div class="grid2"><button type="button" class="btn pri" data-act="enter">${t('enter')}</button><button type="button" class="btn ghost" data-act="exit">${t('exit')}</button></div>${banner}</div>
@@ -598,6 +599,16 @@ function forecastCard() {
     <div class="row mt8" style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mut)"><span><i class="dot" style="background:color-mix(in srgb,var(--ink) 16%,transparent)"></i> ${t('fc_load')} (${t('base_price')})</span><span><i class="dot" style="background:var(--acc)"></i> ${t('fc_load')} (AI)</span><span>₾ ${t('fc_price')}</span></div>
     <div class="between mt12" style="align-items:center"><p class="mut" style="font-size:13px">${t('fc_mae', { m: dec(String(o.mae)), k: o.k, n: o.trained_on })}</p><button type="button" class="btn sm ghost" data-act="recompute">${t('recompute')}</button></div></div>`;
 }
+/* is the stated chance true? what the system said, next to how often it really happened (simulated days) */
+function calibration(c) {
+  const g = c ? c.groups.filter(x => x.n >= 10) : [];
+  if (!g.length) return '';
+  const pc = x => Math.round(x * 100) + '%';
+  return `<p class="h3" style="margin:18px 0 0">${t('cal_title')}</p><p class="mut" style="margin:4px 0 6px">${t('cal_note', { n: c.n })}</p>
+    ${g.map(x => `<div class="simrow"><div class="between"><span>${t('cal_row', { s: pc(x.said) })}</span><span class="mut">${t('cal_n', { n: x.n })}</span></div>
+      <div class="simbar"><i style="width:${x.said * 100}%"></i><b>${pc(x.said)}</b></div><div class="simbar ai"><i style="width:${x.true * 100}%"></i><b>${pc(x.true)}</b></div></div>`).join('')}`;
+}
+
 /* proof of impact: the same simulated weekdays, played with today's rules and with promises */
 let simState = { status: 'idle', result: null };
 async function loadSim() { try { simState = await (await fetch('/api/sim')).json(); } catch (e) {} }
@@ -621,7 +632,7 @@ function simCard() {
     ${row(t('sim_away'), c.away, p.away, false)}
     ${row(t('sim_served'), c.served, p.served, true)}
     ${row(t('sim_rev'), c.revenue, p.revenue, null, money)}
-    <p class="mut mt12">${keep != null ? t('sim_kept', { k: keep, n: num(p.promised) }) : ''}</p>${again}</div>`;
+    <p class="mut mt12">${keep != null ? t('sim_kept', { k: keep, n: num(p.promised) }) : ''}</p>${calibration(r.calibration)}${again}</div>`;
 }
 /* honest numbers about the learned parts, measured on data they did not see */
 function aiCard() {
@@ -630,7 +641,7 @@ function aiCard() {
     [t('ai_fc'), t('ai_fc_v', { m: dec(String(o.mae)), n: o.trained_on })],
     [t('ai_stay'), t('ai_stay_v', { m: o.stay_mae, b: o.stay_base, n: o.stay_n })],
     [t('ai_nlp'), o.nlp_acc != null ? t('ai_nlp_v', { a: Math.round(o.nlp_acc * 100), n: o.nlp_n }) : '—'],
-    [t('ai_cam'), cam.cv_accuracy != null ? t('ai_cam_cv', { a: Math.round(cam.cv_accuracy * 100), n: cam.images, k: cam.folds }) : cam.accuracy != null ? t('ai_cam_v', { a: Math.round(cam.accuracy * 100), n: cam.images }) : '—'],
+    [t('ai_cam'), cam.cv_accuracy != null ? t('ai_cam_cv', { a: Math.round(cam.cv_accuracy * 100), n: cam.images, k: cam.cv_folds }) : cam.accuracy != null ? t('ai_cam_v', { a: Math.round(cam.accuracy * 100), n: cam.images }) : '—'],
   ];
   return `<details><summary>${t('ai_title')}</summary><div>${rows.map(([k, v]) => `<div class="li"><div><span class="plate" style="letter-spacing:0">${k}</span><small>${v}</small></div></div>`).join('')}<p class="mut" style="font-size:13px;margin-top:8px">${t('ai_note')}</p></div></details>`;
 }
@@ -762,7 +773,7 @@ async function acceptPromise(ts) {
   const move = pv && pv.move;
   const j = await api(move ? '/api/promise/move' : '/api/promise', { user_id: userId, t: +ts });
   if (j.ok) { pv = null; chat = null; toast(t('p_given', { t: hm(j.result.t), p: pctTxt(j.result.p) })); }
-  else if (pv && j.error) { pv.err = (I18N[lang]['e_' + j.error] || t('e_generic')) + (j.p != null ? ` · ${pctTxt(j.p)}` : ''); render(true); }
+  else if (pv && j.error) { pv.err = (I18N[lang]['e_' + j.error] || t('e_generic')) + (j.error === 'low_chance' ? ` · ${pctTxt(j.p)}` : ''); render(true); }
   await refresh(); render(true);
 }
 $('panel').addEventListener('click', async e => {

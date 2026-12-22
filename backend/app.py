@@ -1,9 +1,10 @@
 """CU Parking: Flask server. Run: python backend/app.py, then open http://localhost:5000"""
 import json
 import os
+import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import Flask, jsonify, request, send_from_directory
 
@@ -64,7 +65,6 @@ restore_clock()
 def recompute():
     """ML + Optimization: forecast today and tomorrow, then choose hourly prices (the "nightly" job)."""
     global opt_report
-    from datetime import timedelta
     forecaster.fit([dict(r) for r in conn.execute("SELECT * FROM occupancy")])
     models.fit(conn)
     table = parking.tariffs(conn)
@@ -119,7 +119,7 @@ def keep_simulation():
         conn.commit()
 
 
-if not SIM["result"] and __name__ == "__main__":
+if "calibration" not in (SIM["result"] or {}) and __name__ == "__main__":
     # wait until TensorFlow has loaded before spending the CPU on the simulation
     threading.Timer(25, lambda: start_with_lock()).start()
 
@@ -133,8 +133,42 @@ recogniser = vision.Recogniser()
 threading.Thread(target=recogniser.load, daemon=True).start()   # TensorFlow loads in the background
 
 
+# ---------------- checking what the clients send ----------------
+
 def body():
-    return request.get_json(silent=True) or {}
+    b = request.get_json(silent=True)
+    return b if isinstance(b, dict) else {}
+
+
+def number(b, name, low, high, default=None, error="bad_input"):
+    """A finite number between low and high; anything else is refused, before anything has changed."""
+    v = b.get(name, default)
+    try:
+        v = None if isinstance(v, bool) else float(v)
+    except (TypeError, ValueError):
+        v = None
+    if v is None or not low <= v <= high:                 # NaN fails every comparison, so it is refused too
+        raise parking.ParkingError(error, field=name)
+    return v
+
+
+def user_of(b, low=1, default=None):
+    v = number(b, "user_id", low, 10 ** 9, default=default)
+    if v != int(v):                                       # 1.5 is nobody
+        raise parking.ParkingError("bad_input", field="user_id")
+    return int(v)
+
+
+def text_of(b, name, longest=60, default=None):
+    v = b.get(name, default)
+    if not isinstance(v, str) or len(v) > longest:
+        raise parking.ParkingError("bad_input", field=name)
+    return v.strip()
+
+
+@app.errorhandler(parking.ParkingError)
+def refused(e):
+    return jsonify({"ok": False, "error": e.code, **e.data}), 400
 
 
 def day_start(ts):
@@ -146,12 +180,19 @@ def spot_dicts():
             for r in conn.execute("SELECT * FROM spots")]
 
 
-def state(user_id):
+def catch_up():
+    """Bring the yard up to date before anybody looks at it or acts on it; returns the time. Everything that
+    happens by itself happens here, so it does not matter which screen (or only the gate camera) is open."""
     now = clock.now()
-    save_clock()
-    parking.expire_holds(conn, now)
+    parking.expire_holds(conn, now)           # holds older than an hour end
     promises.live_yard(conn, now, models)     # demo: anonymous cars leave at their simulated time
     promises.tick(conn, now, models)          # promises get their spots / are watched / fail
+    return now
+
+
+def state(user_id):
+    now = catch_up()
+    save_clock()
     tariffs = parking.tariffs(conn)
     load = parking.load(conn)
     price_at = parking.price_at(conn)
@@ -264,10 +305,7 @@ def run(fn, *args):
     """Do one action under the lock. Promises are brought up to date first; if the action is
     refused, nothing it started is kept (rollback)."""
     with lock:
-        now = clock.now()
-        parking.expire_holds(conn, now)
-        promises.live_yard(conn, now, models)
-        promises.tick(conn, now, models)
+        now = catch_up()
         try:
             return jsonify({"ok": True, "result": fn(conn, now, *args)})
         except parking.ParkingError as e:
@@ -296,18 +334,10 @@ def api_state():
 def api_best():
     """Search: the best free spot for this driver, with alternatives."""
     with lock:
+        catch_up()
         user = conn.execute("SELECT * FROM users WHERE id=?", (request.args.get("user_id", type=int),)).fetchone()
-        rows = conn.execute("SELECT * FROM spots").fetchall()
-        spots = [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
-                  "pts": json.loads(r["pts"])} for r in rows]
-        busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
-        free = {s["id"] for s in spots} - busy
-        def preferred(s):
-            if user is None or s["type"] == "regular":
-                return False
-            return bool((s["type"] == "disabled" and user["disabled"]) or (s["type"] == "vip" and user["role"] in ("vip", "guest"))
-                        or (s["type"] == "staff" and user["role"] == "staff"))
-        ranked = search.best_spots(spots, free, lambda s: user is None or parking.can_use(user, s), preferred=preferred)
+        ranked = parking.rank_spots(conn, parking.allowed_types(user) if user else ("regular", "vip", "staff", "disabled"),
+                                    special_first=bool(user))
     return jsonify({"ok": bool(ranked), "best": ranked})
 
 
@@ -315,11 +345,12 @@ def api_best():
 def api_nlp():
     """NLP: understand a typed request and act on it (book now, promise, cancel, late, leave, ask)."""
     b = body()
-    text, uid = (b.get("text") or "").strip()[:200], int(b.get("user_id") or 0)
+    text, uid = b.get("text") or "", user_of(b, 0, 0)
+    if not isinstance(text, str):
+        raise parking.ParkingError("bad_input", field="text")
+    text = text.strip()[:200]
     with lock:
-        now = clock.now()
-        parking.expire_holds(conn, now)
-        promises.tick(conn, now, models)
+        now = catch_up()
         intent, conf, top = parser.intent(text)
         slots = parser.slots(text, now)
         out = {"intent": intent, "confidence": round(conf, 2), "top": top, "slots": slots, "ok": True}
@@ -329,10 +360,12 @@ def api_nlp():
         try:
             if not user:
                 raise parking.ParkingError("not_found")
-            if conf < 0.7 or not text:
+            if conf < 0.7 or not any(ch.isalpha() for ch in text):        # digits alone are not a request
                 out.update(reply="nlp_unknown")
             elif intent == "other":
                 out.update(reply="nlp_other")
+            elif slots.get("bad_time"):                                    # "25:99"
+                out.update(ok=False, reply="e_bad_time")
             elif intent == "book":
                 out.update(nlp_book(now, uid, user, slots))
             elif intent == "cancel":
@@ -393,16 +426,17 @@ def nlp_book(now, uid, user, slots):
         if q["ok"]:
             res = promises.create(conn, now, models, uid, q["t"])
             return {"reply": "nlp_promised", "params": {"t": res["t"], "p": res["p"]}}
-        alt = q["nearest"]
+        alt, taken = q["nearest"], q["taken"]             # taken: a spot is likely, but it was promised to others
         if alt:
-            return {"ok": False, "reply": "nlp_promise_low", "confirm": "promise_alt",
+            return {"ok": False, "reply": "nlp_promise_taken" if taken else "nlp_promise_low", "confirm": "promise_alt",
                     "params": {"t": q["t"], "p": q["p"], "alt_t": alt["t"], "alt_p": alt["p"]}}
-        return {"ok": False, "reply": "nlp_promise_none", "params": {"t": q["t"], "p": q["p"]}}
+        return {"ok": False, "reply": "e_promises_full" if taken else "nlp_promise_none",
+                "params": {"t": q["t"], "p": q["p"]}}
     spot = slots.get("spot")
     if not spot:
         zone, avoid = slots.get("zone"), slots.get("avoid_zone")
-        ranked = search.best_spots(spot_dicts(), set(free),
-                                   lambda s: (not zone or s["zone"] == zone) and s["zone"] != avoid, limit=1)
+        ranked = parking.rank_spots(conn, types, limit=1,
+                                    fits=lambda s: (not zone or s["zone"] == zone) and s["zone"] != avoid)
         if not ranked:
             raise parking.ParkingError("lot_full")
         spot = ranked[0]["spot"]
@@ -413,13 +447,14 @@ def nlp_book(now, uid, user, slots):
 @app.post("/api/book")
 def api_book():
     b = body()
-    return run(parking.book, int(b["user_id"]), b["spot_id"], b.get("eta"))
+    eta = None if b.get("eta") is None else number(b, "eta", 1, pricing.MAX_HOLD_MIN)
+    return run(parking.book, user_of(b), text_of(b, "spot_id", 10), eta)
 
 
 @app.post("/api/cancel")
 def api_cancel():
     """Cancel the driver's promise (free) or their booking (the hold rules apply)."""
-    uid = int(body()["user_id"])
+    uid = user_of(body())
 
     def cancel(conn, now):
         if conn.execute("SELECT 1 FROM bookings WHERE user_id=? AND status='promise'", (uid,)).fetchone():
@@ -430,57 +465,56 @@ def api_cancel():
 
 def when(b, now):
     """Arrival time of a request: 't' (timestamp), 'in' (minutes from now) or 'hhmm' with 'day' (0 today, 1 tomorrow)."""
-    from datetime import timedelta
-    if b.get("t"):
-        return float(b["t"])
+    if b.get("t") is not None:
+        return number(b, "t", 0, now + 10 * 86400, error="bad_time")
     if b.get("in") is not None:
-        return now + float(b["in"]) * 60
-    if b.get("hhmm"):
-        h, m = (int(x) for x in str(b["hhmm"]).split(":"))
-        d = datetime.fromtimestamp(now).replace(hour=h % 24, minute=m % 60, second=0, microsecond=0)
-        return (d + timedelta(days=int(b.get("day") or 0))).timestamp()
-    raise parking.ParkingError("bad_time")
+        return now + number(b, "in", -1440, 10 * 1440, error="bad_time") * 60
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(b.get("hhmm")))
+    if not m:
+        raise parking.ParkingError("bad_time")
+    d = datetime.fromtimestamp(now).replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    return (d + timedelta(days=int(number(b, "day", 0, 7, default=0, error="bad_time")))).timestamp()
 
 
 @app.post("/api/promise/quote")
 def api_promise_quote():
     """Uncertainty + ML + Optimization: the chance of a spot at the asked time, the curve, alternatives."""
     b = body()
-    return run(lambda c, now: promises.quote(c, now, models, int(b["user_id"]), when(b, now)))
+    return run(lambda c, now: promises.quote(c, now, models, user_of(b), when(b, now)))
 
 
 @app.post("/api/promise")
 def api_promise():
     """Knowledge: give the promise if the chance is high enough and the rules allow it."""
     b = body()
-    return run(lambda c, now: promises.create(c, now, models, int(b["user_id"]), when(b, now)))
+    return run(lambda c, now: promises.create(c, now, models, user_of(b), when(b, now)))
 
 
 @app.post("/api/promise/move")
 def api_promise_move():
     b = body()
-    return run(lambda c, now: promises.move(c, now, models, int(b["user_id"]), when(b, now)))
+    return run(lambda c, now: promises.move(c, now, models, user_of(b), when(b, now)))
 
 
 @app.post("/api/eta")
 def api_eta():
     """'I'm running N minutes late'."""
     b = body()
-    return run(parking.update_eta, int(b["user_id"]), int(b.get("minutes", 10)))
+    return run(parking.update_eta, user_of(b), number(b, "minutes", -10 ** 6, 10 ** 6, default=10))
 
 
 @app.post("/api/leave")
 def api_leave():
     """'I'll stay until HH:MM' (optional)."""
     b = body()
-    return run(lambda c, now: parking.declare_leave(c, now, int(b["user_id"]), when(b, now)))
+    return run(lambda c, now: parking.declare_leave(c, now, user_of(b), when(b, now)))
 
 
 @app.post("/api/gate/enter")
 def api_enter():
     b = body()
-    conf = b.get("confidence")
-    return run(parking.gate_enter, b["plate"], None if conf is None else float(conf), bool(b.get("confirmed")))
+    conf = None if b.get("confidence") is None else number(b, "confidence", 0, 1)
+    return run(parking.gate_enter, text_of(b, "plate", 10 ** 4), conf, bool(b.get("confirmed")))
 
 
 @app.get("/api/camera/status")
@@ -492,9 +526,25 @@ def api_camera_status():
     return jsonify({"ready": recogniser.ready, "error": recogniser.error, "report": report, "plates": vision.PLATES})
 
 
+def expected_cars(gate):
+    """Who could be at the gate now: entering needs a held spot (or a waiting promise, or a spot handed
+    over in the last hours), leaving needs a car inside. {toy car label: 0..1}"""
+    exp = {}
+    for label, plate in vision.PLATES.items():
+        if gate == "exit":
+            r = conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone()
+            exp[label] = 1.0 if r else 0.0
+        else:
+            hold = conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status='hold'", (plate,)).fetchone()
+            soft = conn.execute("SELECT 1 FROM bookings WHERE plate=? AND (status='promise' OR (status='released'"
+                                " AND released_at>=?))", (plate, clock.now() - 3 * 3600)).fetchone()
+            exp[label] = 1.0 if hold else .6 if soft else 0.0
+    return exp
+
+
 @app.post("/api/camera")
 def api_camera():
-    """Neural network: recognise the car in a camera frame, then ask the gate rules."""
+    """Neural network + Bayes: what the picture looks like, combined with who is expected; then the gate rules."""
     b = body()
     if not recogniser.ready:
         return jsonify({"ok": False, "error": recogniser.error or "loading"}), 503
@@ -502,6 +552,15 @@ def api_camera():
         seen = recogniser.predict(b["image"])
     except Exception as e:
         return jsonify({"ok": False, "error": "bad_image", "detail": str(e)[:120]}), 400
+    if seen.get("probs"):
+        with lock:
+            catch_up()
+            exp = expected_cars("exit" if b.get("gate") == "exit" else "enter")
+        post = uncertainty.fuse_camera(seen["probs"], exp)
+        best = max(post, key=post.get)
+        seen.update(raw_label=seen["label"], raw_plate=seen["plate"], raw_confidence=seen["confidence"],
+                    label=best, plate=vision.PLATES.get(best), confidence=post[best],
+                    expected=[vision.PLATES[k] for k, v in exp.items() if v > 0])
     out = {"ok": True, "vision": seen, "gate": None}
     if seen["plate"]:
         with lock:
@@ -511,7 +570,7 @@ def api_camera():
     # gate once the same car has been seen in a row (no log spam, one decision per car)
     if seen["plate"] and b.get("act", True):
         with lock:
-            now = clock.now()
+            now = catch_up()
             if b.get("gate") == "exit":
                 if seen["confidence"] >= parking.CAMERA_THRESHOLD:
                     out["gate"] = {"kind": "exit", **parking.gate_exit(conn, now, seen["plate"])}
@@ -527,32 +586,40 @@ def api_camera():
 def api_topup():
     """Simulated payment: add money to a demo driver's virtual balance."""
     b = body()
+    uid, amount = user_of(b), round(number(b, "amount", 0, 500, default=10, error="bad_amount"), 2)
     with lock:
-        conn.execute("UPDATE users SET balance = balance + ? WHERE id=?", (float(b.get("amount", 10)), int(b["user_id"])))
-        db.log(conn, clock.now(), "topup", user=int(b["user_id"]), amount=float(b.get("amount", 10)))
+        if not conn.execute("UPDATE users SET balance = balance + ? WHERE id=?", (amount, uid)).rowcount:
+            raise parking.ParkingError("not_found")
+        db.log(conn, clock.now(), "topup", user=uid, amount=amount)
         conn.commit()
     return jsonify({"ok": True})
 
 
 @app.post("/api/gate/exit")
 def api_exit():
-    return run(parking.gate_exit, body()["plate"])
+    return run(parking.gate_exit, text_of(body(), "plate", 10 ** 4))
 
 
 @app.post("/api/guard/register")
 def api_register():
     b = body()
-    return run(parking.guard_register, b["plate"], b.get("name") or "", b.get("spot_id"))
+    plate = text_of(b, "plate", 20).upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9 -]{1,11}", plate):
+        raise parking.ParkingError("bad_plate")
+    return run(parking.guard_register, plate, text_of({"name": b.get("name") or ""}, "name"),
+               text_of(b, "spot_id", 10) if b.get("spot_id") else None)
 
 
 @app.post("/api/admin/clock")
 def api_clock():
-    b = body()
+    b = body()                                           # both are checked before anything changes
+    speed = number(b, "speed", 0.1, 600) if "speed" in b else None
+    jump = number(b, "jump", 0, 2 * 1440) if "jump" in b else None      # the time never runs backwards
     with lock:
-        if "speed" in b:
-            clock.set_speed(b["speed"])
-        if "jump" in b:
-            clock.jump(float(b["jump"]))
+        if speed is not None:
+            clock.set_speed(speed)
+        if jump is not None:
+            clock.jump(jump)
         save_clock(force=True)
     return jsonify({"ok": True})
 
@@ -562,19 +629,25 @@ def api_spot_type():
     b = body()
     if b.get("type") not in ("regular", "vip", "staff", "disabled"):
         return jsonify({"ok": False, "error": "bad_type"}), 400
+    spot = text_of(b, "spot_id", 10)
     with lock:
-        conn.execute("UPDATE spots SET type=? WHERE id=?", (b["type"], b["spot_id"]))
-        db.log(conn, clock.now(), "spot_type", spot=b["spot_id"], type=b["type"])
+        if not conn.execute("UPDATE spots SET type=? WHERE id=?", (b["type"], spot)).rowcount:
+            raise parking.ParkingError("not_found")
+        db.log(conn, clock.now(), "spot_type", spot=spot, type=b["type"])
         conn.commit()
     return jsonify({"ok": True})
 
 
 @app.post("/api/admin/tariffs")
 def api_tariffs():
+    items = body().get("tariffs", [])
+    if not isinstance(items, list) or not all(isinstance(t, dict) for t in items):
+        raise parking.ParkingError("bad_input", field="tariffs")
+    # validate everything before changing anything
+    rows = [(round(number(t, "price", 0, 20, error="bad_price"), 2), int(number(t, "id", 1, 10 ** 6))) for t in items]
     with lock:
-        rows = [(round(float(t["price"]), 2), int(t["id"])) for t in body().get("tariffs", [])]
-        if any(not 0 <= p <= 20 for p, _ in rows):        # validate everything before changing anything
-            return jsonify({"ok": False, "error": "bad_price"}), 400
+        if not {tid for _, tid in rows} <= {t["id"] for t in parking.tariffs(conn)}:
+            raise parking.ParkingError("not_found")
         for price, tid in rows:
             conn.execute("UPDATE tariffs SET price=? WHERE id=?", (price, tid))
         db.log(conn, clock.now(), "tariffs")
@@ -656,8 +729,9 @@ def api_sim():
 
 @app.post("/api/admin/sim")
 def api_sim_run():
+    days = int(number(body(), "days", 1, 20, default=3))
     with lock:
-        start_simulation(days=int(body().get("days", 3)))
+        start_simulation(days=days)
     return jsonify({"ok": True, "status": SIM["status"]})
 
 

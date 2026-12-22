@@ -139,6 +139,13 @@ def decide_release(promise_due, spot_available, noshow_likely):
     return kb.holds("release_held_spot"), kb
 
 
+def decide_failure(past_grace, assigned):
+    """Has a promise failed, and does the driver get the compensation? (rules P5, P6)"""
+    facts = {name for name, v in (("past_grace", past_grace), ("not_assigned", not assigned)) if v}
+    kb = KnowledgeBase(facts).infer()
+    return kb.holds("promise_failed"), kb
+
+
 def decide_gate(has_hold, registered_by_guard, inside, confidence=None, guard_confirmed=False,
                 was_released=False, spot_available=False):
     """confidence: camera certainty 0..1, or None when security typed the plate."""

@@ -163,7 +163,10 @@ class Parser:
                    or re.search(r"\bat\s+(\d{1,2})\s*(am|pm)?(?!\s*(?:min|hour|\d))", low)
                    or re.search(r"\b(\d{1,2})\s*(am|pm)\b", low))
         rel = None                                          # relative: minutes from now
-        if clock or (at_hour and not mins):
+        if (clock and (int(clock.group(1)) > 23 or int(clock.group(2)) > 59)) or (
+                at_hour and not clock and not mins and int(at_hour.group(1)) > 23):
+            out["bad_time"] = True                          # "25:99": say so instead of guessing
+        elif clock or (at_hour and not mins):
             if clock:
                 h, m = int(clock.group(1)) % 24, int(clock.group(2))
             else:
