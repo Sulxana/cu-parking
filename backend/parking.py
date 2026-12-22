@@ -6,17 +6,19 @@ Agreed rules (decisions are inferred by the Knowledge module, knowledge.py):
 - One driver has at most one active booking or promise (promises.py).
 - VIP spots are for leadership and guests and are free of charge;
   disabled spots for drivers with that status; staff spots for staff.
-- Booking needs enough virtual balance (except free VIP spots). A stay that
-  costs more than the balance leaves a debt (negative balance), and a driver
-  with less than 2 GEL cannot book until topping up.
+- Booking needs enough virtual balance (except free VIP spots): at least 2 GEL.
+- The exit barrier opens only when nothing is left to pay (rules X1-X5): the stay
+  is free, or paid in the app, or the app balance is charged at the exit, or the
+  guard confirms cash. After paying in the app there are 15 minutes to drive out.
 - If the camera is less than 80% sure of a plate, security confirms it.
 - Stating an arrival time is optional; if given, early/late is recorded.
   A driver can say "I'm N minutes late" (the arrival time moves) or, once
   parked, "I'll leave at HH:MM" (optional; it sharpens the forecast).
 - A late driver whose spot was handed to a waiting promise and who still
   comes gets in once if a spot is free (knowledge rule G7).
-- Payment is simulated: drivers pay from a virtual balance, guests at the booth.
+- Payment is simulated: the app balance is virtual, and cash is a button of the guard.
 """
+import re
 import json
 
 from datetime import datetime
@@ -59,9 +61,9 @@ def price_at(conn):
     return at
 
 
-def booking_price(conn, b):
+def booking_price(conn, b, at=None):
     """Hourly price for one booking: a promise fixes the price of its arrival hour."""
-    at = price_at(conn)
+    at = at or price_at(conn)
     if b["kind"] != "promise" or b["locked_rate"] is None or not b["eta_at"]:
         return at
     start = b["eta_at"] - b["eta_at"] % 3600
@@ -210,23 +212,154 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
     return {"open": True, "spot": b["spot_id"], "diff": diff, "why": proof}
 
 
-def gate_exit(conn, now, plate):
+EXIT_MIN = 15        # minutes to drive out after paying; a price told to the driver also holds this long
+
+
+def bill(conn, b, now, price=None):
+    """What this parked car owes at the moment `now`.
+    price: price_at(conn), if the caller has it already."""
+    hold = b["hold_cost"] or 0.0
+    park = 0.0 if b["free"] else pricing.park_cost(booking_price(conn, b, price), b["arrived_at"], now)
+    total, paid = round(hold + park, 2), round(b["paid"] or 0.0, 2)
+    in_time = b["paid_at"] is not None and now - b["paid_at"] <= EXIT_MIN * 60      # paid, and still on the way out
+    due = 0.0 if b["free"] or in_time else max(0.0, round(total - paid, 2))
+    return {"hold_cost": hold, "park_cost": park, "total": paid if in_time else total, "paid": paid, "due": due,
+            "free": bool(b["free"]), "minutes": max(0, int((now - b["arrived_at"]) / 60)),
+            "leave_by": b["paid_at"] + EXIT_MIN * 60 if in_time else None}
+
+
+def _pay(conn, b, now, amount, method):
+    """Record one confirmed payment; money from the app balance is taken here and nowhere else."""
+    if method == "balance":
+        conn.execute("UPDATE users SET balance = balance - ? WHERE id=?", (amount, b["user_id"]))
+    conn.execute("UPDATE bookings SET paid = COALESCE(paid, 0) + ?, paid_at=? WHERE id=?", (amount, now, b["id"]))
+    conn.execute("INSERT INTO payments (booking_id, plate, ts, amount, method) VALUES (?,?,?,?,?)",
+                 (b["id"], b["plate"], now, amount, method))
+    log(conn, now, "paid_cash" if method == "cash" else "paid_app", plate=b["plate"], total=amount)
+
+
+def _right_amount(conn, b, now, amount, due):
+    """Is this the amount to pay? The meter runs while a screen refreshes (3 minutes of tolerance) and while the
+    driver looks for coins: an amount told at the exit holds for 15 minutes. Anything else is refused."""
+    if amount is None or abs(amount - due) < .005:
+        return True
+    if b["quote_at"] is not None and now - b["quote_at"] <= EXIT_MIN * 60 and abs(amount - b["quote"]) < .005:
+        return True
+    at = max(b["arrived_at"], now - 3 * 60)
+    before = round((b["hold_cost"] or 0) + pricing.park_cost(booking_price(conn, b), b["arrived_at"], at) - (b["paid"] or 0), 2)
+    return max(.01, before) <= amount < due
+
+
+def paid_by(conn, booking_id):
+    r = conn.execute("SELECT method FROM payments WHERE booking_id=? ORDER BY id DESC LIMIT 1", (booking_id,)).fetchone()
+    return r["method"] if r else None
+
+
+def pay_in_app(conn, now, user_id, amount=None):
+    """The driver pays from the app balance, before driving to the exit (or in front of the barrier)."""
+    b = conn.execute("SELECT * FROM bookings WHERE user_id=? AND status='parked'", (user_id,)).fetchone()
+    if not b:
+        raise ParkingError("not_parked")
+    due = bill(conn, b, now)["due"]
+    if due <= 0:
+        raise ParkingError("already_paid" if b["paid_at"] else "nothing_to_pay")
+    if not _right_amount(conn, b, now, amount, due):
+        raise ParkingError("amount_changed", due=due)
+    amount = due if amount is None else round(amount, 2)
+    if conn.execute("SELECT balance FROM users WHERE id=?", (user_id,)).fetchone()["balance"] < amount:
+        raise ParkingError("low_balance", due=due)
+    _pay(conn, b, now, amount, "balance")
+    conn.commit()
+    return {"paid": amount, "leave_by": now + EXIT_MIN * 60, "plate": b["plate"]}
+
+
+def _quote(conn, b, now, due):
+    """Remember the amount the driver was told."""
+    conn.execute("UPDATE bookings SET quote=?, quote_at=? WHERE id=?", (due, now, b["id"]))
+    conn.commit()
+
+
+def _receipt(b, bl, **more):
+    return {"plate": b["plate"], "spot": b["spot_id"], "arrived_at": b["arrived_at"], "guest": b["guest_name"] or None,
+            "by_guard": b["created_by"] == "guard", "app_user": b["user_id"] is not None, **bl, **more}
+
+
+def similar_inside(conn, plate, limit=3):
+    """Cars inside whose plate differs in one or two characters: probably a typing mistake."""
+    def distance(a, b):
+        row = list(range(len(b) + 1))
+        for i, x in enumerate(a, 1):
+            prev, row[0] = row[0], i
+            for j, y in enumerate(b, 1):
+                prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+        return row[-1]
+    bare = lambda s: s.replace("-", "").replace(" ", "")
+    me, out = bare(plate), []
+    for r in conn.execute("SELECT plate, spot_id FROM bookings WHERE status='parked'"):
+        d = 0 if len(me) >= 3 and me in bare(r["plate"]) else distance(me, bare(r["plate"]))
+        if d <= 2 and len(me) >= 3:
+            out.append((d, r["plate"], r["spot_id"]))
+    return [{"plate": x[1], "spot": x[2]} for x in sorted(out)[:limit]]
+
+
+def gate_exit(conn, now, plate, pay=None, amount=None, quote=False):
+    """A car stands at the exit. The barrier opens only when nothing is left to pay (rules X1-X5).
+
+    pay: None       nobody confirmed anything yet: open if it is free or already paid, otherwise charge the app
+                    balance if there is enough money on it, otherwise stay closed and say how much is owed
+         "balance"  the guard charges the driver's app balance
+         "cash"     the guard confirms that the cash is in their hand
+         "sim"      an anonymous car of the "live yard" simulation
+    amount: the amount the guard saw on the screen (it must still be right).
+    quote: only tell the bill, charge nothing and open nothing.
+    """
     plate = plate.strip().upper()
     b = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone()
     if not b:
-        return {"open": False, "reason": "not_inside", "plate": plate}
-    park = 0.0 if b["free"] else pricing.park_cost(booking_price(conn, b), b["arrived_at"], now)
-    conn.execute("UPDATE bookings SET status='done', left_at=?, park_cost=? WHERE id=?", (now, park, b["id"]))
-    total = (b["hold_cost"] or 0) + park
-    pays_at_booth = b["user_id"] is None
-    if not pays_at_booth:
-        # hold cost is charged now together with parking
-        _charge(conn, b, total)
-    log(conn, now, "exited", spot=b["spot_id"], plate=plate, total=round(total, 2))
+        last = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='done' AND created_by != 'history' "
+                            "ORDER BY left_at DESC LIMIT 1", (plate,)).fetchone()
+        if last and now - last["left_at"] <= 10 * 60:       # the button was pressed twice: nothing is charged again
+            return {"open": False, "reason": "already_left", "plate": plate, "t": last["left_at"],
+                    "paid": round(last["paid"] or 0, 2), "method": paid_by(conn, last["id"]), "why": ["is_inside"]}
+        return {"open": False, "reason": "not_inside", "plate": plate, "similar": similar_inside(conn, plate),
+                "why": ["is_inside"]}
+    bl = bill(conn, b, now)
+    user = conn.execute("SELECT * FROM users WHERE id=?", (b["user_id"],)).fetchone() if b["user_id"] else None
+    enough = bool(user and user["balance"] >= bl["due"])
+    wait = _receipt(b, bl, open=False, reason="pay", can_balance=enough, balance=user["balance"] if user else None,
+                    why=["nothing_to_pay"])
+    if quote:
+        _quote(conn, b, now, bl["due"])
+        return {**wait, "reason": "ready" if bl["due"] <= 0 else "pay", "method": paid_by(conn, b["id"])}
+    charged = cash = False
+    if bl["due"] > 0:
+        method = pay or ("balance" if enough else None)
+        if not method:
+            _quote(conn, b, now, bl["due"])
+            return wait
+        if method != "sim" and not _right_amount(conn, b, now, amount, bl["due"]):
+            _quote(conn, b, now, bl["due"])
+            return {**wait, "changed": True}
+        amount = bl["due"] if amount is None else round(amount, 2)
+        if method == "balance" and not (user and user["balance"] >= amount):
+            return {**wait, "low_balance": True}
+        if method != "sim":
+            _pay(conn, b, now, amount, method)
+        charged, cash = method in ("balance", "sim"), method == "cash"
+        bl.update(total=round(bl["paid"] + amount, 2), paid=round(bl["paid"] + amount, 2), due=0.0)
+    ok, kb = knowledge.decide_exit(True, free=bl["free"], paid=bl["due"] <= 0 and not (charged or cash),
+                                   charged=charged, cash=cash)
+    if not ok:                                               # cannot happen: the last lock before the barrier
+        conn.rollback()
+        return wait
+    # the books: hold part + parking part = what was really paid
+    bl["park_cost"] = 0.0 if bl["free"] else max(0.0, bl["total"] - bl["hold_cost"])
+    conn.execute("UPDATE bookings SET status='done', left_at=?, park_cost=? WHERE id=?", (now, bl["park_cost"], b["id"]))
+    method = "free" if bl["free"] else paid_by(conn, b["id"]) or ("sim" if pay == "sim" else "free")
+    log(conn, now, "exited", spot=b["spot_id"], plate=plate, total=bl["total"])
     conn.commit()
-    return {"open": True, "spot": b["spot_id"], "hold_cost": b["hold_cost"] or 0,
-            "park_cost": park, "total": total, "booth": pays_at_booth, "free": bool(b["free"]),
-            "minutes": round((now - b["arrived_at"]) / 60), "by_guard": b["created_by"] == "guard"}
+    return _receipt(b, bl, open=True, method=method, left_at=now, booth=method == "cash",
+                    why=[r for _, r, _ in kb.why("open_exit")])
 
 
 def rank_spots(conn, types, limit=3, special_first=True, fits=lambda s: True):
@@ -245,19 +378,21 @@ def suggest_spot(conn, types=("regular",), special_first=True):
 
 
 def guard_register(conn, now, plate, guest_name, spot_id=None):
-    """Security enters a car's data at the gate; this counts as a booking.
+    """Security enters a car's data at the gate; this counts as a booking, and the meter starts now.
 
     If the plate belongs to a registered driver (their phone is dead), the
     booking is theirs and is paid from their balance; otherwise it is a
-    guest who pays at the booth (VIP spots are free for guests).
+    guest who pays the guard in cash when leaving (VIP spots are free for guests).
     """
     plate = plate.strip().upper()
-    if conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status IN ('hold','parked')", (plate,)).fetchone():
-        raise ParkingError("plate_active")
+    active = conn.execute("SELECT * FROM bookings WHERE plate=? AND status IN ('hold','parked')", (plate,)).fetchone()
+    if active:
+        raise ParkingError("plate_active", spot=active["spot_id"], status=active["status"])
     user = conn.execute("SELECT * FROM users WHERE plate=?", (plate,)).fetchone()
-    # a driver's own kind of spot comes first; a guest gets the best one, regular or VIP
+    # a driver's own kind of spot comes first; a guest gets the best regular one and pays. A free VIP spot
+    # is only given when the guard chooses it (an official visitor)
     spot_id = spot_id or (suggest_spot(conn, allowed_types(user)) if user
-                          else suggest_spot(conn, ("regular", "vip"), special_first=False))
+                          else suggest_spot(conn, ("regular",)))
     if not spot_id:
         raise ParkingError("lot_full")
     spot = conn.execute("SELECT * FROM spots WHERE id=?", (spot_id,)).fetchone()
@@ -275,7 +410,31 @@ def guard_register(conn, now, plate, guest_name, spot_id=None):
                   guest_name or (user["name"] if user else ""), int(free), user["role"] if user else "guest", "now"))
     log(conn, now, kind, spot=spot_id, plate=plate, name=guest_name or (user["name"] if user else ""))
     conn.commit()
-    return {"open": True, "spot": spot_id, "kind": kind}
+    return {"open": True, "spot": spot_id, "kind": kind, "plate": plate, "guest": guest_name or None, "arrived_at": now,
+            "why": [r for _, r, _ in knowledge.decide_gate(False, True, False)[1].why("open_gate")]}
+
+
+def suggest_for(conn, plate):
+    """The spot a car without a booking would get if the guard lets it in now (None: nothing is free)."""
+    user = conn.execute("SELECT * FROM users WHERE plate=?", (plate,)).fetchone()
+    return suggest_spot(conn, allowed_types(user)) if user else suggest_spot(conn, ("regular",))
+
+
+# letters of the Georgian keyboard and Cyrillic look-alikes: the guard may forget to switch the layout
+_LATIN = str.maketrans("აბცდეფგჰიჯკლმნოპქრსტუვწხყზАВЕКМНОРСТХУ", "ABCDEFGHIJKLMNOPQRSTUVWXYZABEKMHOPCTXY")
+
+
+def clean_plate(text):
+    """'aa001aa', 'აა 001 აა' -> 'AA-001-AA'; None if it cannot be a plate."""
+    s = re.sub(r"[\s_.–—-]+", "-", text.strip().translate(_LATIN).upper().translate(_LATIN)).strip("-")
+    m = re.fullmatch(r"([A-Z]{2})-?(\d{3})-?([A-Z]{2})", s) or re.fullmatch(r"([A-Z]{3})-?(\d{3})", s)
+    if m:
+        return "-".join(m.groups())
+    return s if re.fullmatch(r"[A-Z0-9][A-Z0-9-]{1,11}|\?[A-G]\d{1,2}", s) else None      # ?B10: an unknown car on B10
+
+
+def georgian_plate(plate):
+    return bool(re.fullmatch(r"[A-Z]{2}-\d{3}-[A-Z]{2}|[A-Z]{3}-\d{3}", plate))
 
 
 def update_eta(conn, now, user_id, minutes):

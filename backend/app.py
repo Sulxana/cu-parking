@@ -182,12 +182,38 @@ def spot_dicts():
             for r in conn.execute("SELECT * FROM spots")]
 
 
+# What happened last at each barrier. The guard's panel, the barrier phone and the driver's app all look here:
+# the camera sees a car on one device, the guard takes the cash on another one, and the barrier opens on both.
+lanes = {"enter": {}, "exit": {}}
+_lane_n = 0
+
+
+def at_gate(kind, result, by):
+    """Show a decision at a barrier. by: camera | guard | app"""
+    global _lane_n
+    _lane_n += 1
+    u = conn.execute("SELECT name FROM users WHERE plate=?", (result.get("plate"),)).fetchone()
+    lanes[kind] = {**result, "kind": kind, "n": _lane_n, "at": clock.now(), "real": time.time(), "by": by,
+                   "name": u["name"] if u else result.get("guest")}
+    return result
+
+
+def lane_waits(plate=None):
+    """Is a car (this car) standing at the exit now, with something left to pay?"""
+    x = lanes["exit"]
+    return bool(x) and x.get("reason") in ("pay", "ready") and time.time() - x["real"] < 600 and plate in (None, x["plate"])
+
+
+def clear_lanes():
+    lanes.update(enter={}, exit={})
+
+
 def catch_up():
     """Bring the yard up to date before anybody looks at it or acts on it; returns the time. Everything that
     happens by itself happens here, so it does not matter which screen (or only the gate camera) is open."""
     now = clock.now()
     parking.expire_holds(conn, now)           # holds older than an hour end
-    promises.live_yard(conn, now, models)     # demo: anonymous cars leave at their simulated time
+    promises.live_yard(conn, now, models, {lanes["exit"].get("plate")} if lane_waits() else ())     # demo: anonymous cars leave at their simulated time
     promises.tick(conn, now, models)          # promises get their spots / are watched / fail
     return now
 
@@ -231,12 +257,16 @@ def state(user_id, role="admin"):
                 my["live_minutes"] = int((now - r["arrived_at"]) / 60)
                 price_fn = parking.booking_price(conn, r)
                 my["live_cost"] = 0.0 if r["free"] else pricing.park_cost(price_fn, r["arrived_at"], now)
+                my["bill"] = parking.bill(conn, r, now)
+                my["at_exit"] = lane_waits(r["plate"])
                 my["price_now"] = price_fn(now)
                 pool = models.pool(r["id"], r["arrived_at"], r["role"] or "student", r["user_id"])
                 my["can_report"] = disputes.can_report(r, now)
                 if r["moved_at"] and now - r["moved_at"] < 10 * 60:        # sent to another spot: the way there (A*)
                     my["route"] = search.between(spot_dicts(), r["moved_from"], r["spot_id"])[1]
                 my["leave_pred"] = models.stay.predict_leave(pool, r["arrived_at"], now, r["leave_at"])
+            elif r["status"] == "done":
+                my["paid_by"] = parking.paid_by(conn, r["id"])
             elif r["status"] == "promise":
                 my["assign_at"] = r["eta_at"] - promises.LEAD_MIN * 60
                 my["minutes_to_assign"] = max(0, int((my["assign_at"] - now) / 60))
@@ -291,7 +321,7 @@ def state(user_id, role="admin"):
         if u:
             types = promises.allowed_types(u)
             free_for_me = sum(1 for s in spots if s["status"] == "free" and s["type"] in types)
-    out = {"now": now, "speed": clock.speed, "load": load, "park_price": price,
+    out = {"now": now, "epoch": (conn.execute("SELECT v FROM settings WHERE k='epoch'").fetchone() or [""])[0], "speed": clock.speed, "load": load, "park_price": price,
             "promises": plist, "free_for_me": free_for_me, "theta": promises.threshold(conn),
             "lead_min": promises.LEAD_MIN, "grace_min": promises.GRACE_MIN,
             "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
@@ -304,17 +334,32 @@ def state(user_id, role="admin"):
             "prices_today": [r for r in price_rows if r["day"] == today_key],
             "prices_tomorrow": [r for r in price_rows if r["day"] != today_key],
             "cases": disputes.cases(conn),
-            "parked_list": [dict(r) for r in conn.execute(
-                "SELECT plate, spot_id, arrived_at, created_by, guest_name FROM bookings "
-                "WHERE status='parked' ORDER BY arrived_at DESC")]}
+            "parked_list": [{**{k: r[k] for k in ("plate", "spot_id", "arrived_at", "created_by", "guest_name")},
+                             "name": names.get(r["user_id"]) or r["guest_name"], "app_user": r["user_id"] is not None,
+                             **{k: v for k, v in parking.bill(conn, r, now, price_at).items() if k in ("due", "minutes", "free", "paid")}}
+                            for r in conn.execute("SELECT * FROM bookings WHERE status='parked' ORDER BY arrived_at DESC")],
+            "lanes": {k: {**v, "age": round(time.time() - v["real"])} if v else {} for k, v in lanes.items()}, "moves": moves(names, d0), "cash": dict(conn.execute(
+                "SELECT COALESCE(SUM(amount), 0) AS sum, COUNT(*) AS n FROM payments WHERE method='cash' AND ts>=?", (d0,)).fetchone())}
     return out if role in ("guard", "admin") else driver_view(out, user_id)
+
+
+def moves(names, since, limit=8):
+    """The last cars through the gate, newest first: who, where, when, and how they paid."""
+    rows = [{"kind": k, "plate": r["plate"], "spot": r["spot_id"], "t": r["t"], "name": names.get(r["user_id"]) or r["guest_name"],
+             "by_guard": r["created_by"] == "guard", **({} if k == "enter" else {
+                 "total": round(r["hold_cost"] + r["park_cost"], 2), "method": parking.paid_by(conn, r["id"]) or ("free" if r["free"] else None)})}
+            for k, col, st in (("enter", "arrived_at", "'parked','done'"), ("exit", "left_at", "'done'"))
+            for r in conn.execute(f"SELECT *, {col} AS t FROM bookings WHERE status IN ({st}) AND {col}>=? AND created_by != 'history' "
+                                  f"ORDER BY {col} DESC LIMIT ?", (since, limit))]
+    return sorted(rows, key=lambda x: -x["t"])[:limit]
 
 
 def driver_view(s, user_id):
     """Data minimisation: a driver's phone never receives whose car stands where, other drivers'
     reliability, balances, promises or the journal, so it cannot show (or leak) them. The names stay
     only because the demo switches between drivers without a login."""
-    hidden = ("promises", "events", "holds", "arrivals", "parked_list", "revenue", "opt", "expected_arrivals", "cases")
+    hidden = ("promises", "events", "holds", "arrivals", "parked_list", "revenue", "opt", "expected_arrivals", "cases",
+              "lanes", "moves", "cash")
     s = {k: v for k, v in s.items() if k not in hidden}
     s["spots"] = [{k: v for k, v in x.items() if k not in ("plate", "leave_declared")} for x in s["spots"]]
     s["users"] = [u if u["id"] == user_id else {k: u[k] for k in ("id", "name", "plate")} for u in s["users"]]
@@ -557,8 +602,8 @@ def api_leave():
 
 
 def plate_of(b, name="plate"):
-    plate = text_of(b, name, 20).upper()
-    if not re.fullmatch(r"[A-Z0-9][A-Z0-9 -]{1,11}", plate):
+    plate = parking.clean_plate(text_of(b, name, 20))
+    if not plate:
         raise parking.ParkingError("bad_plate")
     return plate
 
@@ -577,11 +622,65 @@ def api_guard_saw():
     return run(disputes.guard_saw, int(number(b, "case", 1, 10 ** 9)), text_of(b, "spot_id", 10), bool(b.get("empty")))
 
 
+def enter_gate(conn, now, plate, confidence=None, confirmed=False, by="guard"):
+    """The entrance: opens for a booking; otherwise the guard sees which spot the car would get."""
+    r = {"plate": plate, **parking.gate_enter(conn, now, plate, confidence, confirmed)}
+    if r.get("reason") in ("no_booking", "promise_wait"):
+        r["suggest"] = parking.suggest_for(conn, plate)
+    return at_gate("enter", {**r, "arrived_at": now if r["open"] else None}, by)
+
+
+def exit_gate(conn, now, plate, pay=None, amount=None, quote=False, by="guard"):
+    return at_gate("exit", parking.gate_exit(conn, now, plate, pay, amount, quote), by)
+
+
 @app.post("/api/gate/enter")
 def api_enter():
     b = body()
     conf = None if b.get("confidence") is None else number(b, "confidence", 0, 1)
-    return run(parking.gate_enter, text_of(b, "plate", 10 ** 4), conf, bool(b.get("confirmed")))
+    return run(enter_gate, plate_of(b), conf, bool(b.get("confirmed")))
+
+
+@app.post("/api/gate/check")
+def api_check():
+    """The guard typed a plate; the system knows what comes next. Inside: the bill. A booking: the barrier opens.
+    Neither: may the guard let it in, or was it a typing mistake?"""
+    plate = plate_of(body())
+
+    def check(conn, now):
+        if conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone():
+            return {"kind": "exit", **exit_gate(conn, now, plate, quote=True)}
+        r = enter_gate(conn, now, plate)
+        if r["open"] is False:
+            lanes["enter"].update(similar=parking.similar_inside(conn, plate), odd=not parking.georgian_plate(plate))
+        return {"kind": "enter", **r}
+    return run(check)
+
+
+@app.post("/api/gate/clear")
+def api_clear():
+    """The guard closes a card: the car drove away, or it was a mistake."""
+    kind = body().get("kind")
+    if kind not in lanes:
+        raise parking.ParkingError("bad_input", field="kind")
+    with lock:
+        at_gate(kind, {"open": False, "reason": "cleared"}, "guard")
+    return jsonify({"ok": True})
+
+
+@app.post("/api/pay")
+def api_pay():
+    """The driver pays from the app balance. If the car already stands at the exit, the barrier opens by itself."""
+    b = body()
+    uid = user_of(b)
+    amount = None if b.get("amount") is None else number(b, "amount", 0, 10 ** 4, error="bad_amount")
+
+    def pay(conn, now):
+        r = parking.pay_in_app(conn, now, uid, amount)
+        if lane_waits(r["plate"]):
+            r["gate"] = exit_gate(conn, now, r["plate"], by="app")
+        return r
+    return run(pay)
 
 
 @app.get("/api/camera/status")
@@ -590,7 +689,28 @@ def api_camera_status():
     path = os.path.join(os.path.dirname(vision.MODEL_PATH), "report.json")
     if os.path.exists(path):
         report = json.load(open(path, encoding="utf-8"))
-    return jsonify({"ready": recogniser.ready, "error": recogniser.error, "report": report, "plates": vision.PLATES})
+    return jsonify({"ready": recogniser.ready, "error": recogniser.error, "report": report, "plates": vision.PLATES,
+                    "room": recogniser.room})
+
+
+room_lock = threading.Lock()
+
+
+@app.post("/api/camera/room")
+def api_camera_room():
+    """One minute of learning in a new room: {label, images: [...]}, or {forget: true}."""
+    b = body()
+    if not recogniser.ready:
+        return jsonify({"ok": False, "error": recogniser.error or "loading"}), 503
+    label, images = b.get("label"), b.get("images")
+    if b.get("forget") is not True and (label not in recogniser.labels or not isinstance(images, list) or not 3 <= len(images) <= 20):
+        raise parking.ParkingError("bad_input", field="images")
+    try:
+        with room_lock:
+            room = recogniser.forget_room() if b.get("forget") is True else recogniser.add_room(label, images)
+    except Exception as e:
+        return jsonify({"ok": False, "error": "bad_image", "detail": str(e)[:120]}), 400
+    return jsonify({"ok": True, "room": room})
 
 
 def expected_cars(gate):
@@ -620,6 +740,7 @@ def api_camera():
     except Exception as e:
         return jsonify({"ok": False, "error": "bad_image", "detail": str(e)[:120]}), 400
     if seen.get("probs"):
+        seen.update(recogniser.vote(str(b.get("cam") or "")[:40], seen["probs"]))       # the last frames together
         with lock:
             catch_up()
             exp = expected_cars("exit" if b.get("gate") == "exit" else "enter")
@@ -641,12 +762,14 @@ def api_camera():
             now = catch_up()
             if b.get("gate") == "exit":
                 if seen["confidence"] >= parking.CAMERA_THRESHOLD:
-                    out["gate"] = {"kind": "exit", **parking.gate_exit(conn, now, seen["plate"])}
+                    out["gate"] = {"kind": "exit", **exit_gate(conn, now, seen["plate"], by="camera")}
                 else:
-                    out["gate"] = {"kind": "exit", "open": False, "reason": "confirm", "plate": seen["plate"],
-                                   "confidence": seen["confidence"]}
+                    out["gate"] = {"kind": "exit", **at_gate("exit", {
+                        "open": False, "reason": "confirm", "plate": seen["plate"], "confidence": seen["confidence"]}, "camera")}
             else:
-                out["gate"] = {"kind": "enter", **parking.gate_enter(conn, now, seen["plate"], seen["confidence"])}
+                out["gate"] = {"kind": "enter", **enter_gate(conn, now, seen["plate"], seen["confidence"], by="camera")}
+    with lock:
+        out["lane"] = lanes["exit" if b.get("gate") == "exit" else "enter"]
     return jsonify(out)
 
 
@@ -665,13 +788,23 @@ def api_topup():
 
 @app.post("/api/gate/exit")
 def api_exit():
-    return run(parking.gate_exit, text_of(body(), "plate", 10 ** 4))
+    """pay: "cash" = the guard has the money in hand, "balance" = charge the app; without it: see parking.gate_exit"""
+    b = body()
+    if b.get("pay") not in (None, "cash", "balance"):
+        raise parking.ParkingError("bad_input", field="pay")
+    amount = None if b.get("amount") is None else number(b, "amount", 0, 10 ** 4, error="bad_amount")
+    return run(exit_gate, plate_of(b), b.get("pay"), amount)
 
 
 @app.post("/api/guard/register")
 def api_register():
     b = body()
-    return run(parking.guard_register, plate_of(b), text_of({"name": b.get("name") or ""}, "name"),
+
+    def register(conn, now, *args):
+        r = parking.guard_register(conn, now, *args)
+        at_gate("enter", {**r, "by_guard": True}, "guard")
+        return r
+    return run(register, plate_of(b), text_of({"name": b.get("name") or ""}, "name"),
                text_of(b, "spot_id", 10) if b.get("spot_id") else None)
 
 
@@ -725,6 +858,7 @@ def api_tariffs():
 def api_reset():
     with lock:
         clock.reset()
+        clear_lanes()
         db.reset(conn, clock.now())
         recompute()
         keep_simulation()
@@ -779,6 +913,7 @@ def api_demo():
     with lock:
         clock.reset(10, 20, speed=10)          # peak hour, 1 s = 10 s
         now = clock.now()
+        clear_lanes()
         db.reset(conn, now, seed_live=False)
         recompute()
         api_demo_state(now)

@@ -2,18 +2,18 @@
 
 A convolutional neural network, built like the CS50 "traffic" project:
     input 96x96 colour image
-    -> white balance (balance below): the average colour of the picture is
-       made neutral grey, so a warm lamp does not turn the blue truck red
-    -> data augmentation (random flip, rotation, zoom, shift), so a
-       few dozen photos per car are enough; before that, training photos are
-       also re-lit: lamp colour (warm..cold), dark..bright room, blur, noise
-       and a hand covering part of the picture (train_batches below), because
-       the defense room will not look like the place of the photos
-    -> 4 blocks of Conv 3x3 + max-pooling with 32, 64, 96, 128 filters
-       (edges and corners -> wheels and windows -> whole shapes)
-    -> global average pooling (far fewer weights than flattening)
-    -> dropout 0.3 -> dense 64 (ReLU) -> dropout 0.3
+    -> white balance (balance below): room brightness disappears, and lamp
+       colour as far as a lamp can change it
+    -> 4 blocks of Conv 3x3 (ReLU), each halving the picture, with
+       32, 64, 96, 128 filters (edges and corners -> wheels and windows -> cars)
+    -> global max-pooling: "was a piece of this car seen anywhere?", so a car
+       far from the camera counts as much as one that fills the picture
+    -> dropout 0.3 -> dense 64 (ReLU)
     -> dense with one output per class (softmax = probabilities)
+What it is trained on: our photos, plus made-up scenes (scenes.py): the same
+cars cut out and pasted on other floors, because a network that only saw one
+table also learned the table. The photos are turned, moved and zoomed at random,
+and everything is re-lit at random (train_batches below).
 Classes are the folders in photos/: car1, car2, car3 ... and "none"
 (an empty scene). The softmax probability of the best class is the
 camera's confidence; below 80% security must confirm (knowledge.py).
@@ -21,15 +21,19 @@ camera's confidence; below 80% security must confirm (knowledge.py).
 Train:   .venv/Scripts/python backend/train_camera.py
 """
 import base64
+import glob
 import io
 import json
 import os
+import threading
+import time
 
 import numpy as np
 from PIL import Image
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 PHOTOS = os.path.join(ROOT, "photos")
+ROOM = os.path.join(PHOTOS, "room")        # taken in the room of the demo; stays on this computer (.gitignore)
 MODEL_PATH = os.path.join(ROOT, "models", "car_cnn.keras")
 LABELS_PATH = os.path.join(ROOT, "models", "labels.json")
 SIZE = 96
@@ -52,11 +56,16 @@ def load_image(source):
 GREY = 0.42
 
 
+LAMP = 1.35
+
+
 def balance(X):
-    """White balance ("grey world"): scale red, green and blue so that each has the same average in the
-    picture. Lamp colour and room brightness disappear before the network looks at it. X: n x SIZE x SIZE x 3."""
+    """White balance ("grey world" with a limit). Brightness: every picture gets the same average. Colour: red,
+    green and blue move towards the same average, but at most LAMP times, as much as a warm or cold lamp changes
+    them; without the limit a red car that fills the picture would be "corrected" to grey. X: n x SIZE x SIZE x 3."""
     mean = X.mean(axis=(1, 2), keepdims=True) + 1e-3
-    return np.clip(X * (GREY / mean), 0, 1).astype("float32")
+    grey = mean.mean(axis=-1, keepdims=True)
+    return np.clip(X * (GREY / grey) * np.clip(grey / mean, 1 / LAMP, LAMP), 0, 1).astype("float32")
 
 
 def build_model(n_classes):
@@ -65,35 +74,40 @@ def build_model(n_classes):
     model = tf.keras.Sequential([
         layers.Input((SIZE, SIZE, 3)),
         layers.RandomFlip("horizontal"),
-        layers.RandomRotation(0.08),
-        layers.RandomZoom(0.2),
-        layers.RandomTranslation(0.1, 0.1),
-    ] + [l for f in (32, 64, 96, 128) for l in (            # 4 conv blocks
+        layers.Conv2D(32, 3, strides=2, padding="same", activation="relu"),
+    ] + [l for f in (64, 96, 128) for l in (
         layers.Conv2D(f, 3, padding="same", activation="relu"), layers.MaxPooling2D())] + [
-        layers.GlobalAveragePooling2D(),                     # far fewer weights than Flatten
+        layers.GlobalMaxPooling2D(),                         # far fewer weights than Flatten
         layers.Dropout(0.3),
         layers.Dense(64, activation="relu"),
         layers.Dense(n_classes, activation="softmax"),
     ])
-    model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
     return model
 
 
 def load_dataset(folder=PHOTOS):
     exts = (".jpg", ".jpeg", ".png", ".webp", ".heic")
     labels = sorted(d for d in os.listdir(folder)
-                    if os.path.isdir(os.path.join(folder, d)) and not d.startswith(".")
+                    if os.path.isdir(os.path.join(folder, d)) and not d.startswith(".") and d not in ("cutouts", "room")
                     and any(n.lower().endswith(exts) for n in os.listdir(os.path.join(folder, d))))
-    X, y = [], []
+    X, y, names = [], [], []
     for i, label in enumerate(labels):
-        for name in os.listdir(os.path.join(folder, label)):
+        for name in sorted(os.listdir(os.path.join(folder, label))):
             if name.lower().endswith(exts):
                 try:
                     X.append(load_image(os.path.join(folder, label, name)))
-                    y.append(i)
+                    y.append(i), names.append((label, os.path.splitext(name)[0]))
                 except Exception:
                     pass
-    return np.array(X), np.array(y), labels
+    return np.array(X), np.array(y), labels, names
+
+
+def parts(names, folder=PHOTOS):
+    """The cut-out cars and the empty lanes that come from these photos: a held-out photo must not come back as a cut-out."""
+    import scenes
+    own = set(names)
+    return ({k: c for k, c in scenes.cutouts(folder).items() if k in own},
+            [im for k, im in scenes.empty_photos(folder).items() if ("none", k) in own])
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +155,9 @@ def train_batches(X, y, batch=16, seed=0):
     def prepare(img, label):
         if tf.random.uniform([]) >= .35:
             img = relight(img)
-        img = tf.clip_by_value(img * (GREY / (tf.reduce_mean(img, [0, 1]) + 1e-3)), 0.0, 1.0)      # = balance()
+        mean = tf.reduce_mean(img, [0, 1]) + 1e-3                                # = balance()
+        grey = tf.reduce_mean(mean)
+        img = tf.clip_by_value(img * (GREY / grey) * tf.clip_by_value(grey / mean, 1 / LAMP, LAMP), 0.0, 1.0)
         return tf.ensure_shape(img, [SIZE, SIZE, 3]), label
 
     ds = tf.data.Dataset.from_tensor_slices((X.astype("float32"), y)).shuffle(len(X), seed=seed)
@@ -173,23 +189,25 @@ def stress(X):
     return {name: balance(_apply(X, **kw)) for name, kw in STRESS.items()}
 
 
-EPOCHS = 350
+EPOCHS, SCENES, BATCH = 16, 8000, 32
 
 
-def fit(X, y, n_classes, seed=0, epochs=EPOCHS, verbose=0):
+def fit(X, y, labels, cars, empties, seed=0, epochs=EPOCHS, scenes_n=SCENES, verbose=0):
     """The one recipe, used for the network at the gate (all photos) and for every fold of the
-    cross-validation: a fixed number of epochs with a falling learning rate. No photo chooses "the best
-    epoch", so no photo is wasted and the cross-validated accuracy describes this very recipe."""
+    cross-validation: our photos plus made-up scenes with the same cars, a fixed number of epochs and a
+    falling learning rate. No photo chooses "the best epoch", so no photo is wasted.
+    cars: scenes.cutouts of the training photos; empties: training photos without a car."""
     import tensorflow as tf
+    import scenes
+    Xs, ys = scenes.pool(scenes_n, cars, empties, labels, SIZE, seed=100 + seed)
+    again = max(1, scenes_n // (2 * len(X)))                   # one third of what it sees are real photos
+    X, y = np.concatenate([Xs, scenes.moved(X, again, seed)]), np.concatenate([ys, np.tile(y, again)])
     tf.keras.utils.set_random_seed(seed)
-    model = build_model(n_classes)
-    steps = int(np.ceil(len(X) / 16)) * epochs
+    model = build_model(len(labels))
+    steps = int(np.ceil(len(X) / BATCH)) * epochs
     model.compile(optimizer=tf.keras.optimizers.Adam(tf.keras.optimizers.schedules.CosineDecay(1e-3, steps, alpha=.01)),
                   loss="sparse_categorical_crossentropy", metrics=["accuracy"])
-    # classes with fewer photos weigh more, so the network cannot just guess the big class
-    counts = np.bincount(y, minlength=n_classes)
-    weights = {c: len(X) / (n_classes * max(1, k)) for c, k in enumerate(counts)}
-    model.fit(train_batches(X, y, 16, seed), epochs=epochs, class_weight=weights, verbose=verbose)
+    model.fit(train_batches(X, y, BATCH, seed), epochs=epochs, verbose=verbose)
     return model
 
 
@@ -198,6 +216,8 @@ class Recogniser:
 
     def __init__(self):
         self.model, self.labels, self.error = None, [], None
+        self.features, self.head, self.photos, self.room = None, None, None, {"counts": {}, "learned": False, "used": False, "right": None}
+        self.frames, self.lock = {}, threading.Lock()       # the last frames of every barrier camera
 
     def load(self):
         try:
@@ -207,7 +227,13 @@ class Recogniser:
             import tensorflow as tf
             self.model = tf.keras.models.load_model(MODEL_PATH)
             self.labels = json.load(open(LABELS_PATH, encoding="utf-8"))
+            self.features = tf.keras.Model(self.model.inputs, self.model.layers[-2].output)      # what it saw, before deciding
             self.error = None
+            try:
+                self.remember_photos()
+                self.learn_room()
+            except Exception:                                   # the network works without the pictures of the room
+                self.head = None
         except Exception as e:  # keep the app running without a camera model
             self.error = str(e)
         return self
@@ -219,8 +245,97 @@ class Recogniser:
     def predict(self, source):
         x = balance(load_image(source)[None, ...])
         probs = self.model.predict(x, verbose=0)[0]
+        if self.head is not None:                               # it has seen the cars in this very room
+            here = self.head.predict_proba(self.features.predict(x, verbose=0))[0]
+            probs = self.together(probs, here)
         order = np.argsort(probs)[::-1]
         best = self.labels[order[0]]
         return {"label": best, "plate": PLATES.get(best), "confidence": float(probs[order[0]]),
                 "top": [(self.labels[i], round(float(probs[i]), 3)) for i in order[:3]],
                 "probs": {self.labels[i]: float(probs[i]) for i in range(len(self.labels))}}
+
+    @staticmethod
+    def together(net, here):
+        """The network and the layer learned in the room: a car must convince both to be sure."""
+        p = np.sqrt((net + 1e-4) * (here + 1e-4))
+        return p / p.sum(-1, keepdims=True)
+
+    def vote(self, cam, probs):
+        """The barrier camera sends about two frames a second: the last ones decide together, so one blurred frame
+        or a hand in front of the car changes nothing. Average of the log-probabilities = the frames as independent
+        witnesses, with the weight of one (they are alike). cam: which camera; "" (a single photo): no vote."""
+        if not cam:
+            return {}
+        now = time.time()
+        with self.lock:
+            if len(self.frames) > 20:
+                self.frames.clear()
+            old = [f for f in self.frames.get(cam, []) if now - f[0] < 2.5][-3:]
+            self.frames[cam] = old + [(now, np.log(np.array([probs[l] for l in self.labels]) + 1e-4))]
+            mean = np.mean([f[1] for f in self.frames[cam]], axis=0)
+        p = np.exp(mean) / np.exp(mean).sum()
+        best = self.labels[int(p.argmax())]
+        return {"label": best, "plate": PLATES.get(best), "confidence": float(p.max()), "frames": len(self.frames[cam]),
+                "probs": dict(zip(self.labels, p.tolist()))}
+
+    # ---- one minute of learning in a new room (transfer learning) ----
+
+    def add_room(self, label, images):
+        """Pictures of one car (or of the empty lane) taken by the barrier camera in the room of the demo."""
+        new = [load_image(im) for im in images[:20]]            # a broken picture stops here: the old ones stay
+        os.makedirs(ROOM, exist_ok=True)
+        for old in glob.glob(os.path.join(ROOM, label + "_*.jpg")):
+            os.remove(old)
+        for i, im in enumerate(new):
+            Image.fromarray((im * 255).astype("uint8")).save(os.path.join(ROOM, f"{label}_{i:02d}.jpg"), quality=95)
+        return self.learn_room()
+
+    def remember_photos(self):
+        """What the network sees in our own photos: computed once at the start, so learning in the room takes seconds."""
+        P, py = load_dataset()[:2]
+        self.photos = (self.features.predict(balance(P), verbose=0, batch_size=64), py)
+
+    def forget_room(self):
+        for old in glob.glob(os.path.join(ROOM, "*.jpg")):
+            os.remove(old)
+        return self.learn_room()
+
+    def learn_room(self):
+        """The network keeps what it knows about shapes and colours; only its last layer is learned again, from
+        these pictures (moved and re-lit) together with our photos. Takes seconds, because the network itself stays.
+        Every third picture is held out first: the new layer is used only if it knows them better than the network
+        alone ("used"). "right": the share of these held-out pictures recognised by the winner."""
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import StandardScaler
+        import scenes
+        X, y = [], []
+        for i, label in enumerate(self.labels):
+            for p in sorted(glob.glob(os.path.join(ROOM, label + "_*.jpg"))):
+                X.append(load_image(p)), y.append(i)
+        X, y = np.array(X, dtype="float32"), np.array(y, dtype=int)
+        counts = {l: int((y == i).sum()) for i, l in enumerate(self.labels)}
+        if min(counts.values()) < 3:
+            self.head, self.room = None, {"counts": counts, "learned": False, "used": False, "right": None}
+            return self.room
+        look = lambda A: self.features.predict(balance(A), verbose=0, batch_size=64)
+        if self.photos is None:
+            self.remember_photos()
+
+        def head(X, y):
+            many = scenes.moved(X, 6)
+            r = np.random.default_rng(0)
+            many = np.clip(many * r.uniform(.6, 1.35, (len(many), 1, 1, 1)) * r.uniform(.9, 1.1, (len(many), 1, 1, 3)), 0, 1).astype("float32")
+            w = np.concatenate([np.ones(len(many)), np.full(len(self.photos[1]), .3)])
+            m = make_pipeline(StandardScaler(), LogisticRegression(C=.3, max_iter=2000))
+            return m.fit(np.concatenate([look(many), self.photos[0]]), np.concatenate([np.tile(y, 6), self.photos[1]]),
+                         logisticregression__sample_weight=w)
+        test = np.arange(len(y)) % 3 == 2
+        net = self.model.predict(balance(X[test]), verbose=0)
+        both = self.together(net, head(X[~test], y[~test]).predict_proba(look(X[test])))
+        sure = lambda p: float(np.log(p[np.arange(len(p)), y[test]] + 1e-4).mean())      # how strongly it believes the truth
+        used = sure(both) > sure(net)
+        self.head = head(X, y) if used else None
+        self.room = {"counts": counts, "learned": True, "used": used,
+                     "right": round(float(((both if used else net).argmax(1) == y[test]).mean()), 3)}
+        return self.room

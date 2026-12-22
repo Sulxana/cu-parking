@@ -61,6 +61,8 @@ button{font:inherit;color:inherit;touch-action:manipulation;cursor:pointer}
 .why{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .why span{font-size:12.5px;font-weight:600;padding:4px 9px;border-radius:999px;background:rgba(63,207,127,.14);color:var(--ok)}
 .why.bad span{background:rgba(255,107,111,.14);color:var(--bad)}
+.parts{display:grid;grid-template-columns:1fr 1fr;gap:8px}.parts .btn{padding:12px 8px;font-size:14px}.parts .has{border-color:var(--ok);color:var(--ok)}
+.btn:disabled{opacity:.45}
 .foot{display:flex;justify-content:space-between;align-items:center;gap:10px;color:var(--mut);font-size:13px}
 .foot a{color:var(--mut)}
 </style>
@@ -98,6 +100,8 @@ button{font:inherit;color:inherit;touch-action:manipulation;cursor:pointer}
     </svg>
     <div class="status" id="status"></div>
    </div>
+   <div class="card" id="tune" hidden></div>
+   <button type="button" class="btn ghost" id="tuneBtn"></button>
    <div class="foot"><span id="model"></span><a href="/" id="back"></a></div>
   </div>
  </div>
@@ -110,13 +114,17 @@ const $ = id => document.getElementById(id);
 const store = { get(k, d) { try { return localStorage.getItem(k) ?? d } catch (e) { return d } }, set(k, v) { try { localStorage.setItem(k, v) } catch (e) {} } };
 const lang = store.get('cu-lang', 'ka');
 const T = {
-  ka: { title: 'შლაგბაუმის კამერა', enter: 'შესვლა', exit: 'გასვლა', start: 'კამერის ჩართვა', hint: 'დადგი ტელეფონი სადგამზე და მიმართე ზოლისკენ, სადაც მანქანა ჩერდება.',
+  ka: { title: 'შლაგბაუმის კამერა', enter: 'შესვლა', exit: 'გასვლა', start: 'კამერის ჩართვა', due: 'გადასახდელია {m}', dueApp: 'გადაიხადე აპში ან დაცვასთან ნაღდით', dueCash: 'გადაუხადე დაცვას ნაღდით', paidOk: 'გადახდილია {m}', free: 'უფასო', left: 'უკვე გავიდა', byGuard: 'დაცვამ შეგიშვა', guardOpens: 'გადახდილია. დაცვა ახლავე გააღებს',
+    tune: 'კამერის მორგება ამ ოთახზე', tuneT: 'მორგება · 1 წუთი', tuneS: 'დააჭირე და 5 წამი ნელა ატრიალე მანქანა კამერის წინ.', c_none: 'ცარიელი ზოლი', c_car1: 'ლურჯი სატვირთო', c_car2: 'წითელი მანქანა', c_car3: 'ყვითელი სატვირთო', taking: 'ვიღებ… {i}/12', learning: 'ვსწავლობ…', learned: 'ისწავლა. შემოწმება: {r}% სწორია', fine: 'კამერა ამ ოთახს ისედაც კარგად ცნობს: {r}% სწორია', more: 'დარჩა: {n}', forget: 'დავიწყება', done: 'მზადაა', first: 'ჯერ კამერა ჩართე',
+    hint: 'დადგი ტელეფონი სადგამზე და მიმართე ზოლისკენ, სადაც მანქანა ჩერდება.',
     https: 'კამერა მხოლოდ HTTPS-ით მუშაობს. გახსენი https://<კომპიუტერის IP>:5443/gate', live: 'ცოცხლად', waiting: 'მანქანას ველოდები…', waitSub: 'კამერა ყოველ წამს ამოწმებს ზოლს',
     looking: 'ვამოწმებ…', welcome: 'შემობრძანდით, {n}!', welcomeG: 'შემობრძანდით!', spot: 'ადგილი {s}', bye: 'ნახვამდის, {n}!', byeG: 'ნახვამდის!', pay: 'ღირებულება {m}', booth: 'გადახდა ჯიხურთან',
     nobook: 'ჯავშანი არ არის', nobookSub: 'შლაგბაუმი დაკეტილია · ჯერ დაჯავშნე აპში', inside: 'უკვე შიგნითაა', wait: 'ცოტა დაიცადე', gone: 'თავისუფალი ადგილი არ არის', notin: 'ეს მანქანა შიგნით არ არის', unsure: 'კამერა ეჭვობს · {c}%', unsureSub: 'დაცვამ უნდა დაადასტუროს',
     confirm: 'დაცვამ დაადასტურა — გაღება', loading: 'მოდელი იტვირთება…', nomodel: 'კამერის მოდელი არ არის', empty: 'ცარიელი ზოლი', model: 'CNN · სიზუსტე {a}%', back: 'აპში დაბრუნება', err: 'სერვერთან კავშირი არ არის',
     early: '{m} წთ-ით ადრე', late: '{m} წთ-ით გვიან', ontime: 'დროზე', fused: 'კამერა {r}% → მოლოდინთან ერთად {c}%' },
-  en: { title: 'Barrier camera', enter: 'Entry', exit: 'Exit', start: 'Turn camera on', hint: 'Put the phone on a stand and point it at the lane where cars stop.',
+  en: { title: 'Barrier camera', enter: 'Entry', exit: 'Exit', start: 'Turn camera on', due: 'To pay: {m}', dueApp: 'Pay in the app, or security in cash', dueCash: 'Pay security in cash', paidOk: 'Paid {m}', free: 'Free', left: 'Already left', byGuard: 'Let in by security', guardOpens: 'Paid. Security is opening the barrier',
+    tune: 'Tune the camera to this room', tuneT: 'Tuning · 1 minute', tuneS: 'Press, then turn the car slowly in front of the camera for 5 seconds.', c_none: 'Empty lane', c_car1: 'Blue truck', c_car2: 'Red car', c_car3: 'Yellow truck', taking: 'Taking… {i}/12', learning: 'Learning…', learned: 'Learned. Check: {r}% right', fine: 'The camera already works well in this room: {r}% right', more: 'Left: {n}', forget: 'Forget', done: 'Done', first: 'Turn the camera on first',
+    hint: 'Put the phone on a stand and point it at the lane where cars stop.',
     https: 'The camera needs HTTPS. Open https://<computer IP>:5443/gate', live: 'Live', waiting: 'Waiting for a car…', waitSub: 'The camera checks the lane every second',
     looking: 'Checking…', welcome: 'Welcome, {n}!', welcomeG: 'Welcome!', spot: 'Spot {s}', bye: 'Goodbye, {n}!', byeG: 'Goodbye!', pay: 'Total {m}', booth: 'Pay at the booth',
     nobook: 'No booking', nobookSub: 'The barrier stays closed · book in the app first', inside: 'Already inside', wait: 'Please wait a little', gone: 'No free spot', notin: 'This car is not inside', unsure: 'Camera unsure · {c}%', unsureSub: 'Security must confirm',
@@ -131,9 +139,10 @@ const hm = ts => new Date(ts * 1000).toLocaleTimeString('en-GB', { hour: '2-digi
 const money = v => (Math.round((+v || 0) * 100) / 100).toFixed(2).replace('.', lang === 'ka' ? ',' : '.') + ' ₾';
 const post = async (url, data) => (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })).json();
 
-const STABLE_SURE = 2, STABLE_UNSURE = 4, EMPTY_TO_RESET = 2, OPEN_MS = 5000, GAP_MS = 300;
+const CAM = 'gate-' + Math.random().toString(36).slice(2);      // the server lets the last frames of this camera vote together
+const STABLE_SURE = 3, STABLE_UNSURE = 4, EMPTY_TO_RESET = 2, OPEN_MS = 5000, GAP_MS = 300;
 let mode = store.get('cu-gate-mode', 'enter');
-let running = false, streak = { label: null, n: 0 }, empty = 0, locked = null, refused = false, closeT = null, pending = null;
+let running = false, streak = { label: null, n: 0 }, empty = 0, locked = null, refused = false, closeT = null, pending = null, laneN = null, tuning = false, room = null, taking = false;
 
 document.documentElement.lang = lang;
 $('tTitle').textContent = t('title');
@@ -144,7 +153,7 @@ $('back').textContent = t('back');
 for (const b of $('mode').children) b.textContent = t(b.dataset.m);
 
 function setMode(m) {
-  mode = m; store.set('cu-gate-mode', m); locked = null; streak = { label: null, n: 0 };
+  mode = m; store.set('cu-gate-mode', m); locked = null; laneN = null; refused = false; streak = { label: null, n: 0 };
   for (const b of $('mode').children) b.classList.toggle('on', b.dataset.m === m);
   idle();
 }
@@ -197,8 +206,10 @@ function show(g, driver) {
   const why = g.why && g.why.length ? `<div class="why ${g.open ? '' : 'bad'}">${g.why.map(k => `<span>${g.open ? '✓' : '✕'} ${esc(kb(k))}</span>`).join('')}</div>` : '';
   // arrival compared with the promised time: early / on time / late
   const cmp = g.diff == null ? '' : ' · ' + (g.diff < -2 ? t('early', { m: -g.diff }) : g.diff > 2 ? t('late', { m: g.diff }) : t('ontime'));
-  if (g.open && g.kind === 'enter') { barrier(true); chime(true); status('ok', driver ? t('welcome', { n: driver }) : t('welcomeG'), `${plate} · ${t('spot', { s: g.spot })}${cmp}`, why); }
-  else if (g.open) { barrier(true); chime(true); status('ok', driver ? t('bye', { n: driver }) : t('byeG'), `${plate} · ${g.booth ? t('booth') : t('pay', { m: money(g.total) })}`); }
+  if (g.open && g.kind === 'enter') { barrier(true); chime(true); status('ok', driver ? t('welcome', { n: driver }) : t('welcomeG'), `${plate} · ${t('spot', { s: g.spot })}${cmp}${g.by_guard ? ' · ' + t('byGuard') : ''}`, why); }
+  else if (g.open) { barrier(true); chime(true); status('ok', driver ? t('bye', { n: driver }) : t('byeG'), `${plate} · ${g.method === 'free' || !g.total ? t('free') : t('paidOk', { m: money(g.total) })}`, why); }
+  else if (g.reason === 'pay') { barrier(false); chime(false); status('ask', t('due', { m: money(g.due) }), `${plate} · ${t(g.app_user ? 'dueApp' : 'dueCash')}`); }
+  else if (g.reason === 'ready') { barrier(false); status('ask', t('guardOpens'), plate); }
   else if (g.reason === 'confirm') {
     chime(false); pending = g;
     status('ask', t('unsure', { c: Math.round(g.confidence * 100) }), `${plate} · ${t('unsureSub')}`, `${why}<button type="button" class="btn ok" id="okBtn" style="margin-top:8px">${t('confirm')}</button>`);
@@ -206,39 +217,53 @@ function show(g, driver) {
   }
   else {
     chime(false); barrier(false);
-    const title = { no_booking: 'nobook', already_inside: 'inside', not_inside: 'notin', promise_wait: 'wait', released: 'gone' }[g.reason] || 'nobook';
+    const title = { no_booking: 'nobook', already_inside: 'inside', not_inside: 'notin', promise_wait: 'wait', released: 'gone', already_left: 'left' }[g.reason] || 'nobook';
     const sub = g.reason === 'no_booking' ? t('nobookSub') : g.reason === 'promise_wait' ? app('r_promise_wait', { t: hm(g.assign_at) })
-      : g.reason === 'released' ? app('r_released') : esc(g.spot || '');
-    status('bad', t(title), `${plate} · ${sub}`, g.reason === 'promise_wait' ? '' : why);
+      : g.reason === 'released' ? app('r_released') : g.reason === 'already_left' ? hm(g.t) : esc(g.spot || '');
+    status('bad', t(title), plate + (sub ? ` · ${sub}` : ''), g.reason === 'promise_wait' ? '' : why);
   }
 }
 
 async function confirmOpen() {
   const g = pending; if (!g) return;
-  const r = g.kind === 'exit' ? await post('/api/gate/exit', { plate: g.plate })
-                              : await post('/api/gate/enter', { plate: g.plate, confidence: g.confidence, confirmed: true });
-  if (r.ok) show({ kind: g.kind, plate: g.plate, ...r.result }, g.driver);
+  pending = null;                                         // the answer comes back with the next frame (see lane below)
+  await (g.kind === 'exit' ? post('/api/gate/exit', { plate: g.plate })
+                           : post('/api/gate/enter', { plate: g.plate, confidence: g.confidence, confirmed: true }));
+}
+
+/* the barrier obeys the server, not this phone: when the guard takes the cash on the laptop, or the driver pays
+   in the app, the news arrives with the next frame and the barrier opens here */
+function lane(x) {
+  if (!x) return;
+  const n = x.n || 0;
+  if (laneN === null) { laneN = n; return; }
+  if (n === laneN) return;
+  laneN = n;
+  if (x.reason === 'cleared') { if (!$('barrierCard').classList.contains('open')) idle(); return; }
+  if (!x.plate) return;
+  refused = !x.open && x.reason !== 'confirm';
   pending = null;
+  show(x, x.name);
 }
 
 async function decide(image, seen) {
   locked = seen.plate; refused = false;                    // one decision per car, until the lane is empty
-  const r = await post('/api/camera', { image, gate: mode, act: true });
-  if (!r.ok || !r.gate) return;
-  const g = { ...r.gate, plate: r.gate.plate || seen.plate, driver: r.driver };
-  refused = !g.open && g.reason !== 'confirm';
-  show(g, r.driver);
+  if (laneN === null) laneN = -1;
+  const r = await post('/api/camera', { image, gate: mode, act: true, cam: CAM });
+  if (r.ok && r.gate) lane(r.lane);
 }
 
 async function tick() {
   if (!running) return;
+  if (tuning) { setTimeout(tick, 500); return; }
   try {
     const image = grab();
     if (image) {
-      const r = await post('/api/camera', { image, act: false });
+      const asked = mode, r = await post('/api/camera', { image, gate: mode, act: false, cam: CAM });
       if (!r.ok) status('', t(r.error === 'no_model' ? 'nomodel' : 'loading'));
       else {
         const v = r.vision; showSeen(v);
+        if (asked === mode) lane(r.lane);
         // refused, and then booked on the phone in front of the barrier: decide again, without driving away
         if (refused && mode === 'enter' && v.plate === locked && v.ready) { locked = null; refused = false; streak = { label: null, n: 0 }; }
         if (!v.plate) {                                    // empty lane
@@ -257,6 +282,35 @@ async function tick() {
   setTimeout(tick, GAP_MS);
 }
 
+/* one minute of learning in a new room: twelve pictures of every car and of the empty lane */
+const PARTS = ['none', 'car1', 'car2', 'car3'];
+function drawTune(note = '') {
+  $('tuneBtn').textContent = t('tune'); $('tuneBtn').hidden = tuning; $('tune').hidden = !tuning;
+  if (!tuning) return;
+  const c = (room || {}).counts || {}, left = PARTS.filter(p => !(c[p] >= 3)).length;
+  $('tune').innerHTML = `<b>${t('tuneT')}</b><p class="mut" style="margin:4px 0 10px">${t('tuneS')}</p><div class="parts">${PARTS.map(p => `<button type="button" class="btn ghost ${c[p] >= 3 ? 'has' : ''}" data-part="${p}" ${taking ? 'disabled' : ''}>${c[p] >= 3 ? '✓ ' : ''}${t('c_' + p)}</button>`).join('')}</div>
+    <p style="margin:10px 0;font-weight:700">${note || (left ? t('more', { n: left }) : room && room.learned ? t(room.used ? 'learned' : 'fine', { r: Math.round(room.right * 100) }) : '')}</p>
+    <div class="parts"><button type="button" class="btn ghost" data-part="forget" ${taking ? 'disabled' : ''}>${t('forget')}</button><button type="button" class="btn ok" data-part="done" ${taking ? 'disabled' : ''}>${t('done')}</button></div>`;
+}
+$('tuneBtn').onclick = () => { tuning = true; drawTune(running ? '' : t('first')); };
+$('tune').onclick = async e => {
+  const b = e.target.closest('button'); if (!b || taking) return;
+  const p = b.dataset.part;
+  if (p === 'done') { tuning = false; locked = null; streak = { label: null, n: 0 }; drawTune(); idle(); return; }
+  if (p === 'forget') { const r = await post('/api/camera/room', { forget: true }); if (r.ok) room = r.room; drawTune(); return; }
+  if (!running) { drawTune(t('first')); return; }
+  taking = true;
+  const images = [];
+  try {
+    for (let i = 1; i <= 12; i++) { drawTune(t('taking', { i })); const im = grab(); if (im) images.push(im); await new Promise(r => setTimeout(r, 400)); }
+    drawTune(t('learning'));
+    const r = await post('/api/camera/room', { label: p, images });
+    if (r.ok) { room = r.room; chime(true); }
+    taking = false; drawTune(r.ok ? '' : t('err'));
+  } catch (e) { taking = false; drawTune(t('err')); }
+};
+drawTune();
+
 $('startBtn').onclick = async () => {
   try {
     const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 960 } }, audio: false });
@@ -271,6 +325,7 @@ document.addEventListener('visibilitychange', async () => {
 });
 
 fetch('/api/camera/status').then(r => r.json()).then(s => {
+  room = s.room;
   const a = s.report && (s.report.cv_accuracy ?? s.report.accuracy);      // cross-validated: photos it never trained on
   $('model').textContent = a != null ? t('model', { a: Math.round(a * (a <= 1 ? 100 : 1)) }) : '';
 }).catch(() => {});

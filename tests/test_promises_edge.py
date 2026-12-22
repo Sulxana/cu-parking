@@ -38,8 +38,8 @@ def my(c, user_id):
     return c.get(f"/api/state?role=admin&user_id={user_id}").get_json()["my"]
 
 
-def gate(c, way, plate):
-    return c.post(f"/api/gate/{way}", json={"plate": plate}).get_json()["result"]
+def gate(c, way, plate, **more):
+    return c.post(f"/api/gate/{way}", json={"plate": plate, **more}).get_json()["result"]
 
 
 def visit(c, plate, minutes):
@@ -77,7 +77,7 @@ def guest_leaves(c):
     """In a yard filled by fill_lot one guest drives out of a regular spot; returns that spot."""
     g = A.conn.execute("SELECT b.plate, b.spot_id FROM bookings b JOIN spots s ON s.id=b.spot_id WHERE b.status='parked'"
                        " AND b.created_by='guard' AND s.type='regular' LIMIT 1").fetchone()
-    assert gate(c, "exit", g["plate"])["open"]
+    assert gate(c, "exit", g["plate"], pay="cash")["open"]
     return g["spot_id"]
 
 
@@ -205,7 +205,7 @@ def test_promised_price_survives_a_price_change(c):
     jump(c, 26)
     assert my(c, 1)["status"] == "hold"                  # 10:16
     A.conn.execute("UPDATE prices SET price = price + 5")
-    assert visit(c, "AA-001-AA", 20)["park_cost"] == pytest.approx(price * 20 / 60)
+    assert visit(c, "AA-001-AA", 20)["park_cost"] == pytest.approx(price * 20 / 60, abs=.0051)
 
 
 def test_late_into_another_hour_pays_that_hours_price(c):
@@ -340,7 +340,7 @@ def test_vip_spot_is_free_of_charge_after_a_handover_too(c):
     now = A.clock.now()
     A.conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, released_at, base_rate,"
                    " role) VALUES (5, 'VV-100-VV', 'E1', 'app', 'released', ?, ?, 0, 'vip')", (now - 40 * 60, now))
-    assert gate(c, "exit", "ST-E2")["open"]              # the other VIP spot becomes free
+    assert gate(c, "exit", "ST-E2", pay="cash")["open"]              # the other VIP spot becomes free
     assert visit(c, "VV-100-VV", 60)["total"] == 0
 
 

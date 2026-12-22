@@ -3,6 +3,7 @@ import json
 import os
 import random
 import sqlite3
+import time
 
 from spots import build_spots
 
@@ -35,9 +36,13 @@ CREATE TABLE IF NOT EXISTS bookings (
     released_at REAL,         -- a late no-show's spot handed to a waiting promise
     asked_at REAL,            -- when a late driver was asked "are you still coming?" (NULL: not asked, or answered)
     reports INTEGER DEFAULT 0, moved_from TEXT, moved_at REAL,      -- "somebody stands on my spot" (disputes.py)
+    paid REAL DEFAULT 0, paid_at REAL,       -- confirmed payments for parking (table payments has every one of them)
+    quote REAL, quote_at REAL,               -- the amount last told to the driver at the exit, and when
     sim_leave REAL);          -- "live yard" simulation only: when this anonymous car really leaves (hidden from the models)
 CREATE TABLE IF NOT EXISTS cases (       -- a spot taken by a car nobody recognised: the guard looks for it
     booking_id INTEGER PRIMARY KEY, spot_id TEXT, since REAL, seen TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS payments (    -- one row per confirmed payment: from the app balance, or cash taken by the guard
+    id INTEGER PRIMARY KEY AUTOINCREMENT, booking_id INTEGER, plate TEXT, ts REAL, amount REAL, method TEXT);
 CREATE TABLE IF NOT EXISTS phrases (     -- sentences the assistant learned from a tap (no driver is stored)
     text TEXT PRIMARY KEY, intent TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS tariffs (
@@ -49,7 +54,7 @@ CREATE TABLE IF NOT EXISTS prices (      -- hourly prices chosen by ML + Optimiz
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 """
 
-SCHEMA_VERSION = 10   # bump when the schema or demo users change: the demo database is rebuilt
+SCHEMA_VERSION = 11   # bump when the schema or demo users change: the demo database is rebuilt
 
 DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
     (1, "გიორგი", "student", "AA-001-AA", 0, 20.0),
@@ -86,7 +91,7 @@ def reset(conn, now, seed_live=True):
                        "DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS occupancy;"
                        "DROP TABLE IF EXISTS visits; DROP TABLE IF EXISTS attempts;"
                        "DROP TABLE IF EXISTS prices; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS cases;"
-                       "DROP TABLE IF EXISTS phrases;")
+                       "DROP TABLE IF EXISTS phrases; DROP TABLE IF EXISTS payments;")
     conn.executescript(SCHEMA)
     for s in build_spots():
         conn.execute("INSERT INTO spots VALUES (?,?,?,?,?)",
@@ -109,6 +114,7 @@ def reset(conn, now, seed_live=True):
                      " eta_at, base_rate, role) VALUES (?,?,?,?,?,?,?,?)",
                      (plate, spot, "app", "hold", now - 300, now + 900, 0.95, "student"))
     conn.execute("INSERT INTO settings VALUES ('dynamic', '1')")
+    conn.execute("INSERT INTO settings VALUES ('epoch', ?)", (str(time.time()),))      # phones notice that the demo restarted
     import data_gen
     data_gen.seed(conn, now)   # simulated history for Uncertainty and ML
     log(conn, now, "reset")

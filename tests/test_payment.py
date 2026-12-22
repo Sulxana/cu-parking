@@ -1,0 +1,210 @@
+"""Leaving and paying: the exit barrier never opens before the money is confirmed.
+
+    .venv/Scripts/python -m pytest -q tests/test_payment.py
+"""
+import pytest
+
+from test_app import A, c, free_regular  # noqa: F401  (first: it sets up the test database)
+import parking as P
+
+GUEST = "GG-777-GG"
+
+
+def post(c, url, **b):
+    return c.post(url, json=b).get_json()
+
+
+def jump(c, m):
+    post(c, "/api/admin/clock", jump=m)
+
+
+def balance(uid=1):
+    return A.conn.execute("SELECT balance FROM users WHERE id=?", (uid,)).fetchone()[0]
+
+
+def payments(plate):
+    return [(r["method"], r["amount"]) for r in A.conn.execute("SELECT * FROM payments WHERE plate=? ORDER BY id", (plate,))]
+
+
+def inside(plate):
+    return A.conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone() is not None
+
+
+def driver_in(c, minutes=60, uid=1, plate="AA-001-AA"):
+    assert post(c, "/api/book", user_id=uid, spot_id=free_regular(c)[0])["ok"]
+    assert post(c, "/api/gate/check", plate=plate)["result"]["open"]          # a booking: the barrier opens by itself
+    jump(c, minutes)
+
+
+def guest_in(c, minutes=60):
+    r = post(c, "/api/guard/register", plate=GUEST)["result"]
+    assert r["open"]
+    jump(c, minutes)
+    return r
+
+
+def lanes(c, role="guard"):
+    return c.get(f"/api/state?role={role}&user_id=1").get_json()["lanes"]
+
+
+# ---------------- letting cars in ----------------
+
+def test_booked_car_enters_by_itself_and_the_guard_sees_who(c):
+    driver_in(c, 0)
+    x = lanes(c)["enter"]
+    assert x["open"] and x["name"] == "გიორგი" and x["plate"] == "AA-001-AA" and x["spot"]
+    assert c.get("/api/state?role=guard").get_json()["moves"][0]["name"] == "გიორგი"
+
+
+def test_car_without_booking_is_let_in_by_plate_and_the_meter_starts(c):
+    r = post(c, "/api/gate/check", plate="gg777gg")["result"]
+    assert r["kind"] == "enter" and not r["open"] and r["suggest"] and r["plate"] == GUEST
+    now = A.clock.now()
+    assert guest_in(c, 0)["spot"] == r["suggest"]
+    b = A.conn.execute("SELECT * FROM bookings WHERE plate=? AND status='parked'", (GUEST,)).fetchone()
+    assert b["created_by"] == "guard" and abs(b["arrived_at"] - now) < 60
+
+
+@pytest.mark.parametrize("typed", ["aa001aa", " AA 001 AA", "aa-001-aa", "აა001აა", "АА001АА", "AA_001_AA"])
+def test_the_plate_may_be_typed_in_any_way(typed):
+    assert P.clean_plate(typed) == "AA-001-AA"
+
+
+@pytest.mark.parametrize("bad", ["", "-", "A", "AA-001-AA-001-AA", "12;DROP", "🚗🚗🚗"])
+def test_a_wrong_plate_is_refused(c, bad):
+    assert post(c, "/api/gate/check", plate=bad)["error"] == "bad_plate"
+
+
+def test_car_already_inside_is_not_let_in_twice(c):
+    guest_in(c)
+    assert post(c, "/api/guard/register", plate=GUEST)["error"] == "plate_active"
+    assert post(c, "/api/gate/check", plate=GUEST)["result"]["kind"] == "exit"      # the panel shows its bill instead
+
+
+# ---------------- leaving ----------------
+
+def test_guest_leaves_only_after_the_guard_confirms_cash(c):
+    guest_in(c)
+    r = post(c, "/api/gate/exit", plate=GUEST)["result"]
+    assert not r["open"] and r["reason"] == "pay" and r["due"] > 0 and r["minutes"] == 60 and not r["can_balance"]
+    assert inside(GUEST) and payments(GUEST) == []
+    ok = post(c, "/api/gate/exit", plate=GUEST, pay="cash", amount=r["due"])["result"]
+    assert ok["open"] and ok["method"] == "cash" and ok["total"] == r["due"]
+    assert payments(GUEST) == [("cash", r["due"])] and not inside(GUEST)
+    assert c.get("/api/state?role=guard").get_json()["cash"] == {"sum": r["due"], "n": 1}
+
+
+def test_looking_at_the_bill_opens_and_charges_nothing(c):
+    driver_in(c)
+    b = balance()
+    r = post(c, "/api/gate/check", plate="AA-001-AA")["result"]
+    assert r["reason"] == "pay" and r["can_balance"] and not r["open"]
+    assert inside("AA-001-AA") and balance() == b
+
+
+def test_app_balance_is_charged_at_the_exit_and_then_the_barrier_opens(c):
+    driver_in(c)
+    b = balance()
+    r = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]
+    assert r["open"] and r["method"] == "balance" and balance() == pytest.approx(b - r["total"])
+    assert payments("AA-001-AA") == [("balance", r["total"])]
+
+
+def test_driver_with_an_empty_balance_stays_until_cash(c):
+    driver_in(c)
+    A.conn.execute("UPDATE users SET balance=0.1 WHERE id=1")
+    r = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]
+    assert not r["open"] and r["reason"] == "pay" and not r["can_balance"]
+    assert not post(c, "/api/gate/exit", plate="AA-001-AA", pay="balance")["result"]["open"]
+    assert balance() == pytest.approx(.1)                                       # no debt any more
+    assert post(c, "/api/gate/exit", plate="AA-001-AA", pay="cash")["result"]["open"]
+    assert balance() == pytest.approx(.1)
+
+
+def test_paying_in_the_app_first_then_leaving_costs_nothing_more(c):
+    driver_in(c)
+    b = balance()
+    p = post(c, "/api/pay", user_id=1)["result"]
+    assert "gate" not in p and inside("AA-001-AA")                               # paid, but not at the barrier yet
+    assert post(c, "/api/pay", user_id=1)["error"] == "already_paid"
+    jump(c, 10)
+    r = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]
+    assert r["open"] and balance() == pytest.approx(b - p["paid"]) and r["total"] == pytest.approx(p["paid"])
+
+
+def test_staying_after_paying_costs_only_the_difference(c):
+    driver_in(c)
+    p = post(c, "/api/pay", user_id=1)["result"]["paid"]
+    jump(c, 40)
+    A.conn.execute("UPDATE users SET balance=0 WHERE id=1")
+    r = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]
+    assert not r["open"] and 0 < r["due"] < r["total"] and r["paid"] == pytest.approx(p)
+    assert post(c, "/api/gate/exit", plate="AA-001-AA", pay="cash", amount=r["due"])["result"]["open"]
+    assert [m for m, _ in payments("AA-001-AA")] == ["balance", "cash"]
+
+
+def test_driver_pays_in_front_of_the_barrier_and_it_opens_by_itself(c):
+    driver_in(c)
+    A.conn.execute("UPDATE users SET balance=0 WHERE id=1")
+    assert not post(c, "/api/gate/exit", plate="AA-001-AA")["result"]["open"]
+    assert c.get("/api/state?role=driver&user_id=1").get_json()["my"]["at_exit"]
+    assert post(c, "/api/pay", user_id=1)["error"] == "low_balance"
+    post(c, "/api/topup", user_id=1, amount=10)
+    r = post(c, "/api/pay", user_id=1)["result"]
+    assert r["gate"]["open"] and not inside("AA-001-AA") and lanes(c)["exit"]["open"]
+
+
+def test_the_second_press_charges_nothing(c):
+    guest_in(c)
+    post(c, "/api/gate/exit", plate=GUEST, pay="cash")
+    r = post(c, "/api/gate/exit", plate=GUEST, pay="cash")["result"]
+    assert not r["open"] and r["reason"] == "already_left" and len(payments(GUEST)) == 1
+
+
+def test_an_old_or_invented_amount_does_not_open_the_barrier(c):
+    guest_in(c)
+    for amount in (0, .01, 500):
+        r = post(c, "/api/gate/exit", plate=GUEST, pay="cash", amount=amount)["result"]
+        assert not r["open"] and r["changed"]
+    due = r["due"]
+    jump(c, 10)                                                    # the driver looks for coins: the told amount holds
+    assert post(c, "/api/gate/exit", plate=GUEST, pay="cash", amount=due)["result"]["open"]
+    guest_in(c, 60)
+    due = post(c, "/api/gate/check", plate=GUEST)["result"]["due"]
+    jump(c, 30)                                                    # half an hour later it does not
+    assert post(c, "/api/gate/exit", plate=GUEST, pay="cash", amount=due)["result"]["changed"]
+    assert inside(GUEST)
+
+
+def test_vip_spot_leaves_without_paying(c):
+    post(c, "/api/guard/register", plate=GUEST, spot_id="E1")
+    jump(c, 60)
+    r = post(c, "/api/gate/exit", plate=GUEST)["result"]
+    assert r["open"] and r["method"] == "free" and r["total"] == 0
+
+
+def test_a_typing_mistake_at_the_exit_is_recognised(c):
+    guest_in(c)
+    r = post(c, "/api/gate/exit", plate="GG-771-GG")["result"]
+    assert r["reason"] == "not_inside" and r["similar"][0]["plate"] == GUEST
+
+
+def test_a_guest_never_drives_away_without_paying(c):
+    """The "live yard" simulation moves anonymous cars, never the ones the guard let in."""
+    post(c, "/api/admin/live", on=True)
+    guest_in(c, 12 * 60)
+    c.get("/api/state?role=guard")
+    assert inside(GUEST)
+
+
+@pytest.mark.parametrize("bad", ["free", "sim", 5, True])
+def test_unknown_payment_method_is_refused(c, bad):
+    guest_in(c)
+    assert post(c, "/api/gate/exit", plate=GUEST, pay=bad)["error"] == "bad_input"
+    assert inside(GUEST)
+
+
+def test_a_driver_never_sees_the_gate_or_the_cash(c):
+    guest_in(c)
+    s = c.get("/api/state?role=driver&user_id=1").get_json()
+    assert not {"lanes", "moves", "cash"} & set(s)

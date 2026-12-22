@@ -16,7 +16,7 @@ let role = tabStore.get('cu-role', 'driver');
 let userId = +tabStore.get('cu-user', '1');
 tabStore.set('cu-role', role); tabStore.set('cu-user', userId);      // fix them for this tab
 let seenReceipt = +store.get('cu-receipt', '0');
-let S = null, sel = null, eta = null, gateResult = null, guestOpen = false;
+let S = null, sel = null, eta = null, guestOpen = false, busy = false, laneSeen = 0;
 let pv = null;     // promise sheet: { move, q: quote, loading, err, custom, tmr }
 let best = null;   // ranked best spots from the Search module (A*)
 let chat = null;   // last NLP answer
@@ -335,7 +335,11 @@ function pickSpot(id) {
   sel = sel === id ? null : id; eta = null;
   syncSpots(); drawRoute(); render(true);
   if (sel && role === 'driver') requestAnimationFrame(() => focusSpot(sel, false));
-  if (sel && role === 'guard') { const r = $('r-spot'); if (r && [...r.options].some(o => o.value === sel)) { r.value = sel; guestOpen = true; render(true); $('r-spot').value = sel; } }
+  if (sel && role === 'guard') {                       // a car on the map: its bill; a free spot: for the car at the entrance
+    const s = S.spots.find(x => x.id === sel), r = $('ad-spot');
+    if (s.status === 'parked') checkPlate(s.plate);
+    else if (r && [...r.options].some(o => o.value === sel)) { guestOpen = true; render(true); $('ad-spot').value = sel; $('adTo').textContent = sel; }
+  }
 }
 
 /* =====================================================================
@@ -395,6 +399,16 @@ function promiseSheet() {
   }
   return ['psheet' + (pv.move ? 'm' : ''), `<div class="card">${head}<div class="opts pq mt12">${quick}</div>${custom}${res}</div>`];
 }
+/* paying from the app balance: before driving to the exit, or in front of the barrier */
+function payBox(my, me) {
+  const bl = my.bill || {};
+  if (bl.leave_by) return `<div class="banner ok mt12" data-k="paid">✓ ${t('pay_until', { t: hm(bl.leave_by) })}</div>`;
+  if (!(bl.due > 0)) return '';
+  const low = me.balance < bl.due;
+  const inner = `${my.at_exit ? `<p class="h3" style="margin:0 0 8px">${t('pay_at_exit')}</p>` : ''}${low ? `<p class="mut" style="margin:0 0 8px">${t('pay_low', { m: money(me.balance) })}</p><button type="button" class="btn acc full" data-act="topup">${t('pay_topup')}</button>`
+    : `<button type="button" class="btn ${my.at_exit ? 'acc' : 'pri'} full" data-act="pay" data-due="${bl.due}">${t('pay_btn', { m: money(bl.due) })}</button>`}`;
+  return `<div class="mt12 ${my.at_exit ? 'askbox' : ''}" data-k="paybox">${inner}</div>`;
+}
 function driverView() {
   const my = S.my, me = S.users.find(u => u.id === userId) || S.users[0];
   if (pv) return promiseSheet();
@@ -405,7 +419,7 @@ function driverView() {
       <div class="sum"><span>${t('hold_part')}</span><b>${money(my.hold_cost)}</b></div>
       ${my.status === 'done' ? `<div class="sum"><span>${t('park_part')}</span><b>${money(my.park_cost)}</b></div>` : ''}
       <div class="sum tot"><span>${t('total')}</span><span>${money(total)}</span></div>
-      <p class="mut center" style="margin:2px 0 14px">${my.free ? t('free_vip') : total > 0 ? t('paid_balance') + ' · ' + t('paid_sim') : t('nothing_paid')}${me.balance < 0 ? ' · ' + t('debt', { m: money(-me.balance) }) : ''}</p>
+      <p class="mut center" style="margin:2px 0 14px">${my.free ? t('free_vip') : total > 0 ? t(my.paid_by === 'cash' ? 'paid_guard' : 'paid_balance') + ' · ' + t('paid_sim') : t('nothing_paid')}${me.balance < 0 ? ' · ' + t('debt', { m: money(-me.balance) }) : ''}</p>
       <button type="button" class="btn pri full" data-act="ack" data-bid="${my.id}">${t('ok')}</button></div>`];
   }
   if (my && my.status === 'failed' && my.id > seenReceipt) {
@@ -454,6 +468,7 @@ function driverView() {
     return ['parked' + my.id + (takenOpen && my.can_report ? 't' : '') + (moved ? my.spot_id : ''), `<div class="card"><p class="eyebrow">${t('parked_title')} · <b style="color:var(--ink)">${esc(my.spot_id)}</b></p>
       ${moved ? `<div class="banner ok mt8">${t('taken_new', { s: my.spot_id })}</div>` : ''}${taken}
       <div class="between mt8"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${money(my.live_cost + (my.hold_cost || 0))}</p></div>
+      ${payBox(my, me)}
       ${my.eta_at ? `<div class="chips mt8">${diffBadge(my.eta_at, my.arrived_at)}</div>` : ''}
       <p class="mut" style="margin:10px 0 0" data-k="rate">${t('now_rate', { p: money(my.price_now) })}</p>
       ${lp ? `<p class="mut" style="margin:6px 0 0" data-k="leave">${lp.declared ? t('leave_said', { t: hm(lp.median) }) : t('leave_pred', { t: hm(lp.median) })}</p>` : ''}
@@ -542,9 +557,9 @@ async function scan(gate, image) {
   camState.busy = true; haptic();
   try {
     const r = await (await fetch('/api/camera', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image, gate }) })).json();
+    camState.open = true;
     if (!r.ok) { toast(t(r.error === 'no_model' ? 'cam_nomodel' : 'cam_loading')); return; }
     camState.seen = r.vision;
-    if (r.gate) gateResult = r.gate;
   } finally { camState.busy = false; await refresh(); render(true); }
 }
 function feed(n = 12) {
@@ -558,45 +573,87 @@ function promiseRows(list) {
     return `<div class="li"><div><span class="plate">${esc(x.plate)}</span><small>${esc(x.name || '')} · ${hm(x.t)} · ${st}</small></div><span class="badge ${risky || x.status === 'failed' ? 'bad' : x.status === 'promise' ? '' : 'ok'}">${x.status === 'failed' ? '✕' : pctTxt(p)}</span></div>`;
   }).join('') || `<p class="empty">${t('no_promises')}</p>`;
 }
-function guardView() {
-  const r = gateResult;
-  let banner = '';
-  const why = r && r.why ? `<div class="why"><span>${t('why')}:</span>${r.why.map(k => `<span class="wchip ${r.open ? 'ok' : 'bad'}">${r.open ? '✓' : '✕'} ${t('kb_' + k)}</span>`).join('')}</div>` : '';
-  if (r && r.kind === 'enter') {
-    // arrival compared with the promised time (assignment: early / late), shown the moment the gate opens
-    const cmp = r.diff == null ? '' : ' · ' + (r.diff < -2 ? t('early', { m: -r.diff }) : r.diff > 2 ? t('late', { m: r.diff }) : t('ontime'));
-    if (r.open) banner = `<div class="banner ok">✓ ${t('r_open', { spot: r.spot })}${cmp}</div>${why}`;
-    else if (r.reason === 'confirm') banner = `<div class="confirm"><p class="h3" style="margin:0">${t('confirm_title', { c: Math.round(r.confidence * 100) })}</p><p class="mut">${esc(r.plate)} · ${t('r_confirm')} · ${esc(r.spot)}</p><button type="button" class="btn acc full" data-act="confirm">${t('confirm_btn')}</button></div>${why}`;
-    else if (r.reason === 'promise_wait') banner = `<div class="banner warn">⏱ ${t('r_promise_wait', { t: hm(r.t - S.lead_min * 60) })}</div>`;
-    else if (r.reason === 'released') banner = `<div class="banner bad">✕ ${t('r_released')}</div>${why}`;
-    else banner = `<div class="banner bad">✕ ${t(r.reason === 'already_inside' ? 'r_already' : 'r_nobook', { spot: r.spot })}</div>${why}`;
-    if (r.open && r.after_release) banner = banner.replace('</div>', ` · ${t('r_after_release')}</div>`);
+/* how a car paid: the word and the colour of its badge */
+const payTag = (m, free) => free || m === 'free' ? [t('pm_free'), ''] : m === 'cash' ? [t('pm_cash'), 'ok'] : m ? [t('pm_app'), 'ok'] : [t('pm_due'), 'bad'];
+const durTxt = m => m < 60 ? `${m} ${t('min')}` : `${Math.floor(m / 60)} ${t('h')} ${pad(m % 60)} ${t('min')}`;
+const plateKey = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+/* what the guard sees about the car at one barrier; the server decides, this only draws it */
+function laneCard(x) {
+  const head = (title, cls) => `<div class="between" style="align-items:center"><p class="eyebrow" style="margin:0">${t(x.kind === 'enter' ? 'enter' : 'exit')}</p><button type="button" class="ib-x" data-act="lane-x" data-kind="${x.kind}" aria-label="${t('close')}">✕</button></div>
+    <p class="lane-t ${cls}">${title}</p>`;
+  const who = `<div class="lane-who"><span class="plate">${esc(x.plate)}</span>${x.name ? `<b>${esc(x.name)}</b>` : ''}</div>`;
+  const sum = (k, v) => `<div class="sum"><span>${k}</span><b>${v}</b></div>`;
+  const near = (x.similar || []).length ? `<p class="mut" style="margin:0">${t(x.kind === 'enter' ? 'g_similar_out' : 'g_similar')}</p><div class="chips" style="flex-wrap:wrap">${x.similar.map(s => `<button type="button" class="alt" data-check="${esc(s.plate)}">${esc(s.plate)}<small>${esc(s.spot)}</small></button>`).join('')}</div>` : '';
+  const why = x.why && x.why.length ? `<div class="why">${x.why.map(k => `<span class="wchip ${x.open ? 'ok' : 'bad'}">${x.open ? '✓' : '✕'} ${t('kb_' + k)}</span>`).join('')}</div>` : '';
+  const card = (cls, inner) => `<div class="card stack gcard ${cls} ${x.n > laneSeen ? 'enter' : ''}">${inner}</div>`;
+  const gateTxt = `<span class="badge ${x.open ? 'ok' : 'bad'}">${t(x.open ? 'g_open' : 'g_closed')}</span>`;
+  if (x.reason === 'confirm') return card('wait', head(t('confirm_title', { c: Math.round(x.confidence * 100) }), '') + who + `<p class="mut" style="margin:0">${t(x.kind === 'exit' ? 'r_confirm_exit' : 'r_confirm')}</p><button type="button" class="btn acc full" data-act="confirm">${t(x.kind === 'exit' ? 'g_yes_this' : 'confirm_btn')}</button>`);
+  if (x.kind === 'enter') {
+    if (x.open) {
+      const d = x.diff == null ? '' : x.diff < -2 ? t('early', { m: -x.diff }) : x.diff > 2 ? t('late', { m: x.diff }) : t('ontime');
+      return card('ok', head('✓ ' + t('g_entered'), 'ok') + who + sum(t('spot'), esc(x.spot)) + sum(t('g_in_at'), hm(x.at) + (d ? ` · ${d}` : '')) + `<div class="between" style="align-items:center">${gateTxt}<span class="mut">${t(x.kind_of === 'guest' || x.by_guard ? 'g_by_hand' : 'g_by_booking')}</span></div>` + why);
+    }
+    if (x.reason === 'already_inside') return card('bad', head(t('r_already', { spot: x.spot }), 'bad') + who + `<button type="button" class="btn ghost full" data-check="${esc(x.plate)}">${t('g_see_bill')}</button>`);
+    const title = x.reason === 'promise_wait' ? t('r_promise_wait', { t: hm(x.assign_at) }) : x.reason === 'released' ? t('r_released') : t('g_no_booking');
+    const free = S.spots.filter(s => s.status === 'free' && (s.type === 'regular' || s.type === 'vip'));
+    const more = (label, opts, btn = '') => !opts ? '' : `<details class="plain" id="guest" ${guestOpen ? 'open' : ''}><summary>${label}</summary><div class="stack">
+        <label class="field" for="ad-name">${t('guest_name')}<input id="ad-name" autocomplete="off"></label>
+        <label class="field" for="ad-spot">${t('spot')}<select id="ad-spot">${opts}</select></label>${btn}</div></details>`;
+    const opts = free.map(s => `<option value="${s.id}">${s.id}${s.type === 'vip' ? ' · ' + t('free_vip') : ''}</option>`).join('');
+    const admit = (cls, spot) => `<button type="button" class="btn ${cls} full" data-act="admit" data-plate="${esc(x.plate)}">${t('g_admit')} · <span id="adTo">${spot}</span></button>`;
+    const act = (x.odd ? `<div class="warnbox">${t('g_odd')}</div>` : '') + (x.suggest
+      ? admit(x.reason === 'promise_wait' ? 'ghost' : 'acc', x.suggest) + more(t('g_more'), `<option value="">${t('auto_spot')} · ${x.suggest}</option>` + opts)
+      : `<div class="fullnote">${t('g_full')}</div>` + more(t('g_vip'), opts, free.length ? admit('ghost', free[0].id) : ''));      // a free VIP spot only on purpose
+    return card('wait', head(title, '') + who + near + act);
   }
-  if (r && r.kind === 'exit' && r.reason === 'confirm') banner = `<div class="confirm"><p class="h3" style="margin:0">${t('confirm_title', { c: Math.round(r.confidence * 100) })}</p><p class="mut">${esc(r.plate)} · ${t('r_confirm_exit')}</p><button type="button" class="btn acc full" data-act="confirm">${t('confirm_btn')}</button></div>`;
-  else if (r && r.kind === 'exit') banner = r.open ? `<div class="banner ok">✓ ${t('r_exit', { total: money(r.total) })}${r.booth ? ' · ' + t('paid_booth') : ''}</div>` : `<div class="banner bad">✕ ${t('r_notin')}</div>`;
-  const free = S.spots.filter(s => s.status === 'free' && (s.type === 'regular' || s.type === 'vip'));
-  const inside = S.parked_list.map(p => `<div class="li"><div><span class="plate">${esc(p.plate)}</span><small>${esc(p.spot_id)} · ${hm(p.arrived_at)}${p.created_by === 'guard' ? ' · ' + t('guest') : ''}</small></div><button type="button" class="li-btn" data-exit="${esc(p.plate)}">${t('exit')}</button></div>`).join('') || `<p class="empty">${t('no_cars')}</p>`;
+  if (x.open) return card('ok', head('✓ ' + t('g_left'), 'ok') + who + `<div class="lane-money ok">${x.method === 'free' || !x.total ? t('pm_free') : money(x.total)}</div>` + sum(t('g_paid_how'), payTag(x.method, x.free)[0]) + sum(t('g_stay'), durTxt(x.minutes)) + `<div>${gateTxt}</div>`);
+  if (x.reason === 'not_inside') return card('bad', head(t('g_not_inside'), 'bad') + who + near);
+  if (x.reason === 'already_left') return card('wait', head(t('g_already_left', { t: hm(x.t) }), '') + who + sum(t('g_paid_how'), `${money(x.paid)} · ${payTag(x.method)[0]}`) + `<p class="mut" style="margin:0">${t('g_not_twice')}</p>`);
+  // a car with a bill: everything the guard needs is on this one card
+  const due = x.due > 0;
+  return card(due ? 'wait' : 'ok', head(due ? t('g_to_pay') : t('g_nothing_due'), due ? '' : 'ok') + who
+    + `<div class="lane-money">${money(x.due)}</div>`
+    + sum(t('g_in_at'), hm(x.arrived_at)) + sum(t('g_stay'), durTxt(x.minutes)) + sum(t('spot'), esc(x.spot))
+    + (x.hold_cost > 0 ? sum(t('hold_part') + ' + ' + t('park_part'), `${money(x.hold_cost)} + ${money(x.park_cost)}`) : '') + (x.paid > 0 ? sum(t('g_paid_before'), money(x.paid)) : '')
+    + `<div class="sum"><span>${t('g_status')}</span><span class="badge ${due ? 'bad' : 'ok'}">${due ? t('pm_due') : x.free ? t('pm_free') : t('g_paid')}</span></div>`
+    + (x.changed ? `<div class="warnbox">${t('g_changed')}</div>` : '')
+    + (due && x.app_user && !x.can_balance ? `<div class="warnbox">${t('g_low', { m: money(x.balance) })}</div>` : '')
+    + (!due ? `<button type="button" class="btn acc full" data-act="let-out" data-plate="${esc(x.plate)}">${t('g_open_now')}</button>`
+      : `${x.can_balance ? `<button type="button" class="btn acc full" data-act="let-out" data-pay="balance" data-plate="${esc(x.plate)}" data-due="${x.due}">${t('g_from_app')}</button>` : ''}
+        <button type="button" class="btn ${x.can_balance ? 'ghost' : 'acc'} full" data-act="let-out" data-pay="cash" data-plate="${esc(x.plate)}" data-due="${x.due}">${t('g_cash_ok', { m: money(x.due) })}</button>
+        <p class="mut center" style="margin:0;font-size:13px">${t('g_locked')}</p>`));
+}
+/* cars whose plate contains what is being typed: one tap instead of typing the rest */
+function typedRows() {
+  const q = plateKey($('g-plate') && $('g-plate').value), all = S.parked_list;
+  return q.length >= 2 ? all.filter(p => plateKey(p.plate).includes(q)) : all;
+}
+function insideRows() {
+  return typedRows().map(p => `<button type="button" class="li row" data-check="${esc(p.plate)}"><span><span class="plate">${esc(p.plate)}</span><small>${esc(p.spot_id)} · ${p.name ? esc(p.name) + ' · ' : ''}${durTxt(p.minutes)}</small></span><span class="badge ${p.due > 0 ? '' : 'ok'}">${p.free ? t('pm_free') : p.due > 0 ? money(p.due) : t('g_paid')}</span></button>`).join('') || `<p class="empty">${t(S.parked_list.length ? 'g_none_like' : 'no_cars')}</p>`;
+}
+function guardView() {
+  const cards = Object.values(S.lanes).filter(x => x.n && x.reason !== 'cleared' && !(x.open && x.age > 90)).sort((p, q) => q.n - p.n).filter((x, i) => !i || !x.open).map(laneCard).join('');     // a finished car moves to the list below
   const st = camState.status || {}, seen = camState.seen;
-  const camCard = `<div class="card stack"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('cam_title')} · AI</p>${st.report && (st.report.cv_accuracy ?? st.report.accuracy) != null ? `<span class="badge">${t('cam_acc', { a: Math.round((st.report.cv_accuracy ?? st.report.accuracy) * 100), n: st.report.images })}</span>` : ''}</div>
+  const camCard = `<details id="camBox" ${camState.open || camState.stream ? 'open' : ''}><summary>${t('cam_title')}</summary><div class="stack">
       ${!st.ready ? `<p class="mut">${t(st.error === 'no_model' ? 'cam_nomodel' : 'cam_loading')}</p>` : ''}
       <div class="cam-slot ${camState.stream ? 'on' : ''}" id="camSlot">${camState.stream ? '' : `<button type="button" class="btn ghost full" data-act="camon">${t('cam_on')}</button>`}</div>
-      <div class="grid2"><button type="button" class="btn pri" data-act="scan-in" ${st.ready ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>${t('cam_scan_in')}</button><button type="button" class="btn ghost" data-act="scan-out" ${st.ready ? '' : 'disabled'}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>${t('cam_scan_out')}</button></div>
+      <div class="grid2"><button type="button" class="btn pri" data-act="scan-in" ${st.ready ? '' : 'disabled'}>${t('cam_scan_in')}</button><button type="button" class="btn ghost" data-act="scan-out" ${st.ready ? '' : 'disabled'}>${t('cam_scan_out')}</button></div>
       <label class="btn sm ghost full upl" for="camFile">${t('cam_upload')}<input id="camFile" type="file" accept="image/*" capture="environment" hidden></label>
       <a class="btn sm ghost full" href="/gate" style="text-decoration:none;text-align:center">${t('gate_cam')}</a>
-      ${seen ? `<div class="seen ${seen.plate ? '' : 'none'}"><b>${seen.plate ? esc(seen.plate) : t('cam_none')}</b><span>${t('cam_seen', { l: seen.label === 'none' ? t('label_none') : t('label_car', { n: seen.label.replace('car', '') }), c: Math.round(seen.confidence * 100) })}${seen.raw_confidence != null && (seen.raw_label !== seen.label || Math.abs(seen.raw_confidence - seen.confidence) > .03) ? ' · ' + t('cam_fused', { r: Math.round(seen.raw_confidence * 100) }) : ''}</span><div class="bar"><i style="width:${Math.round(seen.confidence * 100)}%;background:${seen.confidence >= .8 ? 'var(--ok)' : 'var(--amber)'}"></i></div></div>` : ''}</div>`;
+      ${seen ? `<div class="seen ${seen.plate ? '' : 'none'}"><b>${seen.plate ? esc(seen.plate) : t('cam_none')}</b><span>${t('cam_seen', { l: seen.label === 'none' ? t('label_none') : t('label_car', { n: seen.label.replace('car', '') }), c: Math.round(seen.confidence * 100) })}</span></div>` : ''}</div></details>`;
   const caseCards = (S.cases || []).map(c => `<div class="card"><p class="h3" style="margin:0">${t('case_title', { s: c.spot })}</p><p class="mut" style="margin:4px 0 8px">${t(c.suspects.length ? 'case_sub' : 'case_none')}</p>
       ${c.suspects.map(x => `<div class="li"><div><span class="plate">${esc(x.spot)}</span><small>${esc(x.plate)} · ${Math.round(x.p * 100)}%</small></div><div style="display:flex;gap:6px"><button type="button" class="li-btn" data-act="saw" data-case="${c.id}" data-spot="${esc(x.spot)}" data-empty="1">${t('case_empty')}</button><button type="button" class="li-btn" data-act="saw" data-case="${c.id}" data-spot="${esc(x.spot)}">${t('case_there')}</button></div></div>`).join('')}</div>`).join('');
-  return caseCards + camCard + `<div class="card stack"><p class="h3" style="margin:0">${t('gate')}</p>
-      <input id="g-plate" class="plate-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AA-001-AA" aria-label="${t('plate')}">
-      <div class="grid2"><button type="button" class="btn pri" data-act="enter">${t('enter')}</button><button type="button" class="btn ghost" data-act="exit">${t('exit')}</button></div>${banner}</div>
-    <details id="guest" ${guestOpen ? 'open' : ''}><summary>${t('add_guest')}</summary><div class="stack"><p class="mut" style="margin-top:-6px">${t('guest_or_driver')}</p>
-      <label class="field" for="r-plate">${t('plate')}<input id="r-plate" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
-      <label class="field" for="r-name">${t('guest_name')}<input id="r-name" autocomplete="off"></label>
-      <label class="field" for="r-spot">${t('spot')}<select id="r-spot"><option value="">${t('auto_spot')}</option>${free.map(s => `<option value="${s.id}">${s.id}${s.type === 'vip' ? ' · VIP' : ''}</option>`).join('')}</select></label>
-      <button type="button" class="btn acc full" data-act="register">${t('register')}</button></div></details>
-    <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('promises_coming')}</p><span class="badge">${S.promises.filter(x => x.status === 'promise' || x.status === 'hold').length}</span></div><div>${promiseRows(S.promises.filter(x => x.status === 'promise' || x.status === 'hold'))}</div></div>
-    <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('inside')}</p><span class="badge">${S.parked_list.length}</span></div><div>${inside}</div></div>
-    <details><summary>${t('journal')}</summary><div>${feed()}</div></details>`;
+  const moves = S.moves.map(m => `<div class="li"><div><span class="plate">${esc(m.plate)}</span><small>${t(m.kind === 'enter' ? 'enter' : 'exit')} · ${hm(m.t)} · ${esc(m.spot)}${m.name ? ' · ' + esc(m.name) : ''}</small></div>${m.kind === 'enter' ? `<span class="badge">${t(m.by_guard ? 'g_by_hand' : 'g_by_booking')}</span>` : `<span class="badge ok">${m.method === 'free' || !m.total ? t('pm_free') : `${money(m.total)} · ${payTag(m.method || 'app')[0]}`}</span>`}</div>`).join('') || `<p class="empty">${t('no_arrivals')}</p>`;
+  const coming = S.promises.filter(x => x.status === 'promise' || x.status === 'hold');
+  return `<form class="card stack" id="plateForm"><label class="h3" for="g-plate" style="margin:0">${t('g_plate_q')}</label>
+      <div class="plate-row"><input id="g-plate" class="plate-in" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="14" placeholder="AA-001-AA"><button type="submit" class="btn pri">${t('g_check')}</button></div>
+      <p class="mut" style="margin:0;font-size:13px">${t('g_hint')}</p></form>
+    ${cards}${caseCards}
+    <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('g_moves')}</p><span class="badge">${t('g_cash_box', { m: money(S.cash.sum) })}</span></div><div>${moves}</div></div>
+    <div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('g_inside_q')}</p><span class="badge">${S.parked_list.length}</span></div><div id="insideRows" class="scroll-y">${insideRows()}</div></div>
+    ${camCard}
+    <details id="gPromises"><summary>${t('promises_coming')} · ${coming.length}</summary><div>${promiseRows(coming)}</div></details>
+    <details id="gJournal"><summary>${t('journal')}</summary><div>${feed()}</div></details>`;
 }
 function forecastCard() {
   const rows = S.prices_tomorrow || [], o = S.opt || {};
@@ -691,11 +748,15 @@ function adminView() {
 let lastKey = '', lastHtml = '', lastShape = '';
 /* new contents for the panel, without losing what is being typed */
 function replacePanel(html) {
-  const panel = $('panel'), keep = {}, act = document.activeElement?.id;
-  panel.querySelectorAll('input, select').forEach(e => { if (e.id) keep[e.id] = e.value; });
+  const panel = $('panel'), keep = {}, act = document.activeElement?.id, caret = document.activeElement?.selectionStart;
+  const open = [...panel.querySelectorAll('details[id]')].filter(d => d.open).map(d => d.id), top = $('insideRows')?.scrollTop;
+  panel.querySelectorAll('input:not([type=file]), select').forEach(e => { if (e.id) keep[e.id] = e.value; });
   panel.innerHTML = html;
-  for (const [id, v] of Object.entries(keep)) { const e = $(id); if (e) e.value = v; }
-  if (act && $(act)) $(act).focus();
+  for (const [id, v] of Object.entries(keep)) { const e = $(id); if (e && !(e.tagName === 'SELECT' && ![...e.options].some(o => o.value === v))) e.value = v; }
+  for (const id of open) if ($(id)) $(id).open = true;
+  if (top && $('insideRows')) $('insideRows').scrollTop = top;
+  if ($('adTo') && $('ad-spot') && $('ad-spot').value) $('adTo').textContent = $('ad-spot').value;
+  if (act && $(act)) { $(act).focus({ preventScroll: true }); if (caret != null) try { $(act).setSelectionRange(caret, caret); } catch (e) {} }
 }
 /* the card without its live values: when this changes (the lot fills up, a promise becomes risky),
    the card is drawn again; otherwise only the live values change */
@@ -725,7 +786,9 @@ function render(force) {
   replacePanel(html);
   if (lastKey !== role) { [...panel.children].forEach((c, i) => { c.classList.add('enter'); c.style.animationDelay = i * 35 + 'ms'; }); lastKey = role; }
   lastHtml = html;
+  if (role === 'guard') laneSeen = Math.max(laneSeen, ...Object.values(S.lanes).map(x => x.n || 0));
   const gd = $('guest'); if (gd) gd.addEventListener('toggle', () => { guestOpen = gd.open; });
+  const cb = $('camBox'); if (cb) cb.addEventListener('toggle', () => { camState.open = cb.open; });
   const slot = $('camSlot'); if (slot && camState.stream && camVideo.parentNode !== slot) slot.appendChild(camVideo);
   const cf = $('camFile'); if (cf) cf.onchange = () => { const f = cf.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => scan('enter', r.result); r.readAsDataURL(f); cf.value = ''; };
 }
@@ -753,6 +816,7 @@ async function refresh() {
     const next = await (await fetch(`/api/state?user_id=${userId}&role=${role}`)).json();
     const hadMine = S && S.spots.find(s => s.mine)?.id;
     S = next;
+    if (store.get('cu-epoch', '') !== S.epoch) { store.set('cu-epoch', S.epoch); seenReceipt = 0; store.set('cu-receipt', 0); laneSeen = 0; }      // the demo restarted: receipts are new again
     if (firstLoad) {
       firstLoad = false; applyChrome();
       const mine = S.spots.find(s => s.mine);
@@ -776,12 +840,25 @@ const openMenu = on => {
 $('menuBtn').onclick = () => { haptic(); openMenu(true); };
 $('menuClose').onclick = $('scrim').onclick = () => openMenu(false);
 addEventListener('keydown', e => { if (e.key === 'Escape' && $('menu').classList.contains('on')) openMenu(false); });
-$('roleSeg').onclick = async e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; tabStore.set('cu-role', role); sel = null; pv = null; gateResult = null; if (role !== 'driver') await camStatus(); if (role === 'admin') await loadSim(); applyChrome(); };
+$('roleSeg').onclick = async e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; tabStore.set('cu-role', role); sel = null; pv = null; if (role !== 'driver') await camStatus(); if (role === 'admin') await loadSim(); applyChrome(); };
 $('langSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; lang = b.dataset.lang; store.set('cu-lang', lang); applyChrome(); };
 $('themeSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; document.documentElement.dataset.theme = b.dataset.theme; store.set('cu-theme', b.dataset.theme); applyChrome(); };
 $('user').onchange = e => { userId = +e.target.value; tabStore.set('cu-user', userId); sel = null; firstLoad = true; refresh(); };
 
 /* panel actions */
+/* the guard's one question to the server: what about this plate? */
+async function checkPlate(plate) {
+  if (busy || !plate) return;
+  busy = true;
+  try {
+    const j = await api('/api/gate/check', { plate });
+    if (j.ok) { guestOpen = false; sel = null; if ($('g-plate')) $('g-plate').value = ''; if ($('ad-name')) { $('ad-name').value = ''; $('ad-spot').value = ''; } }
+  } finally { busy = false; }
+  await refresh(); render(true);
+  const card = document.querySelector('.gcard'); if (card) { const r = card.getBoundingClientRect(); if (r.top < 60 || r.bottom > innerHeight) card.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+}
+$('panel').addEventListener('submit', e => { if (e.target.id === 'plateForm') { e.preventDefault(); const v = $('g-plate').value.trim(); if (v) checkPlate(v); else $('g-plate').focus(); } });
+$('panel').addEventListener('input', e => { if (e.target.id === 'g-plate') $('insideRows').innerHTML = insideRows(); if (e.target.id === 'ad-spot') $('adTo').textContent = e.target.value || S.lanes.enter.suggest || ''; });
 $('panel').addEventListener('submit', e => { if (e.target.id === 'askForm') { e.preventDefault(); ask($('ask').value); } });
 async function quotePromise(params) {
   pv = { ...(pv || {}), loading: true, err: null }; render(true);
@@ -838,17 +915,18 @@ $('panel').addEventListener('click', async e => {
   }
   else if (a === 'saw') { const j = await api('/api/guard/saw', { case: +b.dataset.case, spot_id: b.dataset.spot, empty: !!b.dataset.empty }); if (j.ok && j.result.solved) toast(t('case_done')); }
   else if (a === 'ack') { seenReceipt = +b.dataset.bid; store.set('cu-receipt', seenReceipt); }
-  else if (a === 'enter' || a === 'exit') {
-    const plate = $('g-plate').value.trim(); if (!plate) { $('g-plate').focus(); return; }
-    const j = await api(a === 'enter' ? '/api/gate/enter' : '/api/gate/exit', { plate });
-    if (j.ok) {
-      gateResult = { kind: a, ...j.result };
-      if (a === 'enter' && !j.result.open && j.result.reason === 'no_booking') { guestOpen = true; render(true); $('r-plate').value = plate.toUpperCase(); $('r-name').focus(); return; }
-    }
-  }
-  else if (a === 'confirm' && gateResult) {
-    if (gateResult.kind === 'exit') { const j = await api('/api/gate/exit', { plate: gateResult.plate }); if (j.ok) gateResult = { kind: 'exit', ...j.result }; }
-    else { const j = await api('/api/gate/enter', { plate: gateResult.plate, confidence: gateResult.confidence, confirmed: true }); if (j.ok) gateResult = { kind: 'enter', ...j.result }; }
+  else if (b.dataset.check) { await checkPlate(b.dataset.check); return; }
+  else if (['let-out', 'admit', 'confirm', 'lane-x', 'pay'].includes(a)) {
+    if (busy) return;                                    // a second tap never pays twice
+    busy = true; b.disabled = true;
+    try {
+      if (a === 'let-out') await api('/api/gate/exit', { plate: b.dataset.plate, pay: b.dataset.pay || null, amount: b.dataset.due ? +b.dataset.due : null });
+      else if (a === 'admit') { const j = await api('/api/guard/register', { plate: b.dataset.plate, name: $('ad-name').value.trim(), spot_id: $('ad-spot').value || null }); if (j.ok) { guestOpen = false; sel = null; $('ad-name').value = ''; $('ad-spot').value = ''; } }
+      else if (a === 'lane-x') await api('/api/gate/clear', { kind: b.dataset.kind });
+      else if (a === 'pay') { const j = await api('/api/pay', { user_id: userId, amount: +b.dataset.due }); if (j.ok) toast(j.result.gate && j.result.gate.open ? t('pay_opened') : t('pay_done', { t: hm(j.result.leave_by) })); }
+      else { const x = [S.lanes.enter, S.lanes.exit].filter(l => l.reason === 'confirm').sort((p, q) => q.n - p.n)[0];
+        if (x) await api(x.kind === 'exit' ? '/api/gate/check' : '/api/gate/enter', x.kind === 'exit' ? { plate: x.plate } : { plate: x.plate, confidence: x.confidence, confirmed: true }); }
+    } finally { busy = false; b.disabled = false; }
   }
   else if (a === 'camon') { await camOn(); return; }
   else if (a === 'scan-in' || a === 'scan-out') { await scan(a === 'scan-in' ? 'enter' : 'exit'); return; }
@@ -857,16 +935,9 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'live') { await api('/api/admin/live', { on: !S.live }); }
   else if (a === 'sim-run') { await api('/api/admin/sim'); await loadSim(); }
   else if (a === 'recompute') { const j = await api('/api/admin/recompute'); if (j.ok) toast(t('ev_recompute')); }
-  else if (b.dataset.exit) { const j = await api('/api/gate/exit', { plate: b.dataset.exit }); if (j.ok) gateResult = { kind: 'exit', ...j.result }; }
-  else if (a === 'register') {
-    const plate = $('r-plate').value.trim(); if (!plate) { $('r-plate').focus(); return; }
-    const j = await api('/api/guard/register', { plate, name: $('r-name').value.trim(), spot_id: $('r-spot').value || null });
-    // the result carries its own kind ('guest' / 'no_phone'): keep 'enter' last, or no banner is shown
-    if (j.ok) { gateResult = { ...j.result, who: j.result.kind, kind: 'enter' }; guestOpen = false; $('r-plate').value = ''; $('r-name').value = ''; sel = null; }
-  }
   else if (b.dataset.speed) await api('/api/admin/clock', { speed: +b.dataset.speed });
   else if (a === 'jump') await api('/api/admin/clock', { jump: 15 });
-  else if (a === 'demo') { const j = await api('/api/admin/demo'); if (j.ok) { seenReceipt = 0; store.set('cu-receipt', 0); sel = null; best = null; chat = null; gateResult = null; toast(t('demo_ready')); } }
+  else if (a === 'demo') { const j = await api('/api/admin/demo'); if (j.ok) { seenReceipt = 0; store.set('cu-receipt', 0); sel = null; best = null; chat = null; toast(t('demo_ready')); } }
   else if (a === 'reset') { await api('/api/admin/reset'); seenReceipt = 0; store.set('cu-receipt', 0); sel = null; }
   else if (b.dataset.type) await api('/api/admin/spot', { spot_id: sel, type: b.dataset.type });
   else if (a === 'tariffs') { const j = await api('/api/admin/tariffs', { tariffs: S.tariffs.map(x => ({ id: x.id, price: $('tf-' + x.id).value })) }); if (j.ok) toast(t('saved')); }

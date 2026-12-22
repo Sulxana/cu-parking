@@ -32,6 +32,12 @@ RULES = [
     ("G6", ["booking_found", "plate_trusted", "not_inside"], "open_gate"),
     # a driver whose late booking was handed to a waiting promise still comes: let them in if a spot is free
     ("G7", ["was_released", "spot_available"], "booking_found"),
+    # leaving: the barrier opens only when nothing is left to pay
+    ("X1", ["free_of_charge_stay"], "nothing_to_pay"),
+    ("X2", ["paid_in_full"], "nothing_to_pay"),
+    ("X3", ["balance_charged"], "nothing_to_pay"),
+    ("X4", ["cash_confirmed_by_guard"], "nothing_to_pay"),
+    ("X5", ["is_inside", "nothing_to_pay"], "open_exit"),
     # promises: a spot at the arrival time
     # premises in the order a driver would fix them: the chance comes last (it depends on the time asked)
     ("P1", ["no_active_booking", "balance_ok", "within_horizon", "earlier_promises_safe", "chance_high_enough"],
@@ -183,3 +189,11 @@ def decide_gate(has_hold, registered_by_guard, inside, confidence=None, guard_co
         facts.add("guard_confirmed")
     kb = KnowledgeBase(facts).infer()
     return kb.holds("open_gate"), kb
+
+
+def decide_exit(inside, free=False, paid=False, charged=False, cash=False):
+    """May the exit barrier open? Only for a car that is inside and has nothing left to pay (rules X1-X5)."""
+    facts = {name for name, v in (("is_inside", inside), ("free_of_charge_stay", free), ("paid_in_full", paid),
+                                  ("balance_charged", charged), ("cash_confirmed_by_guard", cash)) if v}
+    kb = KnowledgeBase(facts).infer()
+    return kb.holds("open_exit"), kb

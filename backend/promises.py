@@ -460,14 +460,18 @@ def live_on(conn):
     return bool(r and r[0] == "1")
 
 
-def live_yard(conn, now, models):
+def live_yard(conn, now, models, at_exit=()):
     """Simulation for the demo ("live yard"): anonymous cars really leave, at a time drawn once
     from the departure model (hidden from the models), and the exit camera records it.
-    The demo drivers never leave by themselves: the presenters move their toy cars."""
+    The demo drivers never leave by themselves: the presenters move their toy cars. Neither do cars
+    the guard let in: they pay the guard in cash. at_exit: plates now standing at the exit barrier."""
     if not live_on(conn):
         return False
     changed = False
-    for b in conn.execute("SELECT * FROM bookings WHERE status='parked' AND user_id IS NULL").fetchall():
+    for b in conn.execute("SELECT * FROM bookings WHERE status='parked' AND user_id IS NULL"
+                          " AND created_by != 'guard'").fetchall():
+        if b["plate"] in at_exit:
+            continue
         leave = b["sim_leave"]
         if leave is None:
             pool = models.pool(b["id"], b["arrived_at"], b["role"] or "student", None)
@@ -475,7 +479,7 @@ def live_yard(conn, now, models):
             conn.execute("UPDATE bookings SET sim_leave=? WHERE id=?", (leave, b["id"]))
             changed = True
         if leave <= now:
-            parking.gate_exit(conn, leave, b["plate"])
+            parking.gate_exit(conn, leave, b["plate"], pay="sim")
             changed = True
     if changed:
         conn.commit()
