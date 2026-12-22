@@ -30,8 +30,7 @@ lock = threading.Lock()
 db.init(conn, clock.now())
 forecaster = ml.Forecaster()
 models = promises.Models()       # departure model + arrival rates for promises
-parser = nlp.Parser()
-NLP_CV = nlp.cross_validate()     # honest NLP accuracy: 5-fold cross-validation on the training phrases
+parser = nlp.Parser()             # it also cross-validates itself: parser.accuracy, parser.cut
 opt_report = {}
 CLOCK_SAVE_EVERY = 5      # real seconds between saves of the demo clock
 _clock_saved_at = 0.0
@@ -68,6 +67,7 @@ def recompute():
     global opt_report
     forecaster.fit([dict(r) for r in conn.execute("SELECT * FROM occupancy")])
     models.fit(conn)
+    parser.load([(r["text"], r["intent"]) for r in conn.execute("SELECT * FROM phrases ORDER BY ts")])
     table = parking.tariffs(conn)
     today = datetime.fromtimestamp(clock.now()).replace(hour=0, minute=0, second=0, microsecond=0)
     conn.execute("DELETE FROM prices")
@@ -82,7 +82,8 @@ def recompute():
                           "trained_on": forecaster.n, "k": ml.K,
                           "stay_mae": round(models.stay.mae), "stay_base": round(models.stay.mae_base),
                           "stay_n": models.stay.n, "stay_k": ml.StayModel.K,
-                          "nlp_acc": round(NLP_CV[0], 3), "nlp_n": NLP_CV[1]}
+                          "nlp_acc": round(parser.accuracy, 3), "nlp_n": parser.n, "nlp_acts": round(parser.acts, 2),
+                          "nlp_lessons": len(parser.lessons)}
     conn.commit()
 
 
@@ -93,8 +94,8 @@ if _row:
     SIM.update(status="done", result=json.loads(_row[0]))
 
 
-def start_simulation(days=3):
-    """Play simulated weekdays with both policies in the background (about 20 s of work);
+def start_simulation(days=8):
+    """Play simulated weekdays with both policies in the background (1-3 minutes of work);
     the admin card shows the averages. Call with the lock held (reads the tariffs)."""
     if SIM["status"] == "running":
         return
@@ -251,9 +252,7 @@ def state(user_id, role="admin"):
     # Uncertainty: reliability of each driver and no-show chance of each active booking
     rel = {}
     for u in conn.execute("SELECT id FROM users"):
-        hist = conn.execute("SELECT status, eta_at, arrived_at FROM bookings WHERE user_id=? AND status IN ('done','expired')",
-                            (u["id"],)).fetchall()
-        rel[u["id"]] = uncertainty.reliability(hist)
+        rel[u["id"]] = promises._reliability(conn, u["id"])
     holds = []
     for b in conn.execute("SELECT * FROM bookings WHERE status='hold' ORDER BY created_at"):
         r = rel.get(b["user_id"]) or uncertainty.reliability([])
@@ -373,6 +372,11 @@ def api_nlp():
     with lock:
         now = catch_up()
         intent, conf, top = parser.intent(text)
+        meant = b.get("intent")                                          # the driver tapped "did you mean ..."
+        if meant is not None:
+            if meant not in nlp.EXAMPLES or not text:
+                raise parking.ParkingError("bad_input", field="intent")
+            intent, conf = meant, 1.0
         slots = parser.slots(text, now)
         out = {"intent": intent, "confidence": round(conf, 2), "top": top, "slots": slots, "ok": True}
         user = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
@@ -388,8 +392,16 @@ def api_nlp():
                     out.update(reply="nlp_taken_plate" if plate else "nlp_taken", confirm="taken", params={"plate": plate})
                 else:
                     out.update(ok=False, reply="e_not_parked")
-            elif conf < 0.7 or not any(ch.isalpha() for ch in text):        # digits alone are not a request
+            elif not any(ch.isalpha() for ch in text):                     # digits alone are not a request
                 out.update(reply="nlp_unknown")
+            elif mine and mine["status"] == "hold" and nlp.coming(text) and "eta" not in slots:
+                if mine["asked_at"]:                                       # the answer to "are you still coming?"
+                    out.update(intent="late", confidence=1.0, reply="nlp_late",
+                               params={"t": parking.update_eta(conn, now, uid, 10)["eta"]})
+                else:
+                    out.update(intent="status", confidence=1.0, reply="nlp_status_hold", params={"spot": mine["spot_id"]})
+            elif meant is None and (nlp.coming(text) or not parser.sure(text)):                  # in doubt: ask, and change nothing
+                out.update(reply="nlp_ask", confirm="intent", text=text)
             elif intent == "other":
                 out.update(reply="nlp_other")
             elif slots.get("bad_time"):                                    # "25:99"
@@ -409,7 +421,7 @@ def api_nlp():
                     minutes = max(1, round((slots["at"] - max(mine["eta_at"] or now, now)) / 60)) if mine else 10
                 else:
                     minutes = slots.get("eta") or 10
-                res = parking.update_eta(conn, now, uid, minutes)
+                res = promises.late(conn, now, models, uid, minutes)
                 out.update(reply="nlp_late", params={"t": res["eta"]})
             elif intent == "leave":
                 ts = slots.get("at") or (now + slots["eta"] * 60 if slots.get("eta") else None)
@@ -434,7 +446,12 @@ def api_nlp():
         except parking.ParkingError as e:
             conn.rollback()
             out.update(ok=False, reply="e_" + e.code, params=e.data)
-        db.log(conn, now, "nlp", text=text, intent=intent)
+            if e.code == "late_unsafe":                                    # the promise stays; a safe time is one tap away
+                out["confirm"] = "promise_move"
+        if meant is not None and out["ok"] and parser.teach(text, meant):
+            conn.execute("INSERT OR REPLACE INTO phrases VALUES (?,?,?)", (text, meant, now))
+            out["learned"] = True
+        db.log(conn, now, "nlp", text=text, intent=out["intent"])
         conn.commit()
     return jsonify(out)
 
@@ -528,7 +545,8 @@ def api_promise_move():
 def api_eta():
     """'I'm running N minutes late'."""
     b = body()
-    return run(parking.update_eta, user_of(b), number(b, "minutes", -10 ** 6, 10 ** 6, default=10))
+    uid, minutes = user_of(b), number(b, "minutes", -10 ** 6, 10 ** 6, default=10)
+    return run(lambda c, now: promises.late(c, now, models, uid, minutes))
 
 
 @app.post("/api/leave")
@@ -609,7 +627,8 @@ def api_camera():
         best = max(post, key=post.get)
         seen.update(raw_label=seen["label"], raw_plate=seen["plate"], raw_confidence=seen["confidence"],
                     label=best, plate=vision.PLATES.get(best), confidence=post[best],
-                    expected=[vision.PLATES[k] for k, v in exp.items() if v > 0])
+                    expected=[vision.PLATES[k] for k, v in exp.items() if v > 0],
+                    ready=exp.get(best) == 1.0)            # has a spot by now: a refused car is asked again
     out = {"ok": True, "vision": seen, "gate": None}
     if seen["plate"]:
         with lock:
@@ -778,7 +797,7 @@ def api_sim():
 
 @app.post("/api/admin/sim")
 def api_sim_run():
-    days = int(number(body(), "days", 1, 20, default=3))
+    days = int(number(body(), "days", 1, 20, default=8))
     with lock:
         start_simulation(days=days)
     return jsonify({"ok": True, "status": SIM["status"]})

@@ -155,13 +155,13 @@ def test_refused_move_keeps_the_old_promise(c):
 
 
 def test_late_moves_the_assignment_of_a_waiting_promise(c):
-    """"I'm 30 minutes late" moves T: at the old T-15 it is still a promise, at the new T-15 it gets a spot."""
+    """"I'm 10 minutes late" moves T: at the old T-15 it is still a promise, at the new T-15 it gets a spot."""
     t = ask(c, 1, 40)["result"]["t"]
-    r = c.post("/api/eta", json={"user_id": 1, "minutes": 30}).get_json()
-    assert r["ok"] and r["result"]["eta"] == t + 30 * 60
+    r = c.post("/api/eta", json={"user_id": 1, "minutes": 10}).get_json()
+    assert r["ok"] and r["result"]["eta"] == t + 10 * 60, r
     jump(c, 26)                                          # one minute after the old T-15
     assert my(c, 1)["status"] == "promise"
-    jump(c, 30)                                          # one minute after the new T-15
+    jump(c, 10)                                          # one minute after the new T-15
     assert my(c, 1)["status"] == "hold"
 
 
@@ -428,3 +428,50 @@ def test_nlp_says_too_far_for_the_day_after_tomorrow(c):
     quiet_yard(free=0)
     A.conn.execute("INSERT OR REPLACE INTO settings VALUES ('promise_threshold', '1.01')")   # as on a busy day: no time is safe
     assert say(c, 1, "ზეგ 11:00-ზე დამიჯავშნე")["reply"] == "e_too_far"
+
+
+def test_late_promise_moves_only_to_a_safe_time(c):
+    """"I'm late" on a waiting promise is checked like a new one; if it is not safe, the old time stays."""
+    fill_lot(c)
+    now = A.clock.now()
+    insert_promise(now + 40 * 60)
+    before = my(c, 2)
+    r = c.post("/api/eta", json={"user_id": 2, "minutes": 10}).get_json()
+    after = my(c, 2)
+    if r["ok"]:
+        assert after["eta_at"] == before["eta_at"] + 600
+    else:
+        assert r["error"].startswith("late_unsafe") and r["old_t"] == before["eta_at"] and r["p"] < promises.THRESHOLD
+        assert (after["status"], after["eta_at"], after["locked_rate"]) == ("promise", before["eta_at"], before["locked_rate"])
+
+
+def test_unsafe_delay_is_refused_by_text_too(c, monkeypatch):
+    insert_promise(A.clock.now() + 40 * 60)
+    t0 = my(c, 2)["eta_at"]
+    monkeypatch.setattr(promises, "quote", lambda conn, now, models, uid, T: {
+        "ok": False, "t": T, "p": .4, "nearest": {"t": T + 1800, "p": .95}})
+    r = say(c, 2, "10 წუთით ვაგვიანებ")
+    assert r["reply"] == "e_late_unsafe" and r["confirm"] == "promise_move" and r["params"]["alt_t"] > t0
+    assert my(c, 2)["eta_at"] == t0
+
+
+def test_known_drivers_are_not_counted_twice():
+    from uncertainty import unknown_share
+    rate, now = (lambda t: 10 / 60), 0
+    assert unknown_share(rate, [], 3600, now) == 1.0
+    assert unknown_share(rate, [(5400, 1.0)], 3600, now) == pytest.approx(.9)              # one of the usual ten
+    assert unknown_share(rate, [(5400, 1.0)], 7200, now) == 1.0                            # another hour: no change
+    assert unknown_share(rate, [(5400, 1.0)] * 30, 3600, now) == 0.0                       # never below zero
+    assert unknown_share(rate, [(600, 1.0)], 0, now) == pytest.approx(1 - .1 / 3)          # mostly left out already
+
+
+def test_a_handover_is_a_no_show_unless_the_driver_still_comes(c):
+    late_luka(c)
+    before = promises._reliability(A.conn, 6)["p_show"]
+    insert_promise(A.clock.now() + 10 * 60)
+    my(c, 2), jump(c, 6)
+    assert my(c, 6)["status"] == "released"
+    assert promises._reliability(A.conn, 6)["p_show"] < before
+    guest_leaves(c)
+    assert gate(c, "enter", "LL-006-LL")["open"] and gate(c, "exit", "LL-006-LL")["open"]
+    assert promises._reliability(A.conn, 6)["p_show"] > before

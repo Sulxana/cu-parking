@@ -105,11 +105,17 @@ def horizon_end(now):
 
 
 def _reliability(conn, user_id):
-    if not user_id:
-        return uncertainty.reliability([])
-    hist = conn.execute("SELECT status, eta_at, arrived_at FROM bookings WHERE user_id=? AND status IN ('done','expired')",
-                        (user_id,)).fetchall()
-    return uncertainty.reliability(hist)
+    return uncertainty.reliability(history(conn, user_id) if user_id else [])
+
+
+def history(conn, user_id):
+    """The driver's finished bookings. A spot handed over to somebody else is a no-show too, unless the
+    driver still came and got in (rule G7 makes a new row with the same planned time: that one counts)."""
+    return conn.execute("""
+        SELECT CASE status WHEN 'released' THEN 'expired' ELSE status END AS status, eta_at, arrived_at FROM bookings b
+        WHERE user_id=? AND (status IN ('done','expired') OR (status='released' AND NOT EXISTS (
+            SELECT 1 FROM bookings r WHERE r.user_id=b.user_id AND r.id>b.id AND r.arrived_at IS NOT NULL
+            AND r.created_at=r.arrived_at AND r.eta_at IS b.eta_at)))""", (user_id,)).fetchall()
 
 
 def no_show(conn, b, now, rel=None):
@@ -134,7 +140,7 @@ def world(conn, now, models, exclude_booking=None):
     """The current yard, turned into samplers for the Monte Carlo simulation
     (the formats are described in uncertainty.availability)."""
     spots = {r["id"]: r["type"] for r in conn.execute("SELECT id, type FROM spots")}
-    parked, holds, promises, ids = [], [], [], []
+    parked, holds, promises, ids, known = [], [], [], [], []
     for b in conn.execute("SELECT * FROM bookings WHERE status IN ('parked','hold','promise') ORDER BY eta_at, id").fetchall():
         if b["id"] == exclude_booking:
             continue
@@ -148,6 +154,7 @@ def world(conn, now, models, exclude_booking=None):
             m = (now - b["created_at"]) / 60
             eta_min = (b["eta_at"] - b["created_at"]) / 60 if b["eta_at"] else None
             p_come = 1 - no_show(conn, b, now, rel)
+            known.append((b["eta_at"] or b["created_at"] + 20 * 60, p_come))
             rel_min = uncertainty.release_minute(rel["p_show"], eta_min, RELEASE_P)
             free_if_noshow = b["created_at"] + (rel_min if rel_min is not None else pricing.MAX_HOLD_MIN) * 60
             pool = models.pool(("h", b["id"]), b["eta_at"] or now, role, b["user_id"])
@@ -158,8 +165,9 @@ def world(conn, now, models, exclude_booking=None):
         else:
             promises.append(_plan(conn, now, models, _user(conn, b["user_id"]), b["eta_at"], b["id"]))
             ids.append(b["id"])
+            known.append((promises[-1][0], promises[-1][3]))
     return {"spots": spots, "parked": parked, "holds": holds, "promises": promises, "promise_ids": ids,
-            "rate": models.rates.per_minute, "walkin_stay": models.walkin_stay}
+            "rate": models.rates.per_minute, "walkin_stay": models.walkin_stay, "known": known}
 
 
 def _plan(conn, now, models, user, T, booking_id=None):
@@ -314,6 +322,20 @@ def cancel(conn, now, user_id):
     conn.execute("UPDATE bookings SET status='cancelled', left_at=? WHERE id=?", (now, b["id"]))
     log(conn, now, "promise_cancelled", plate=b["plate"])
     conn.commit()
+
+
+def late(conn, now, models, user_id, minutes):
+    """"I'm N minutes late". A held spot simply waits longer. A promise that still waits for its spot is
+    checked again at the new time: it moves only if it stays above the threshold and hurts nobody."""
+    b = conn.execute("SELECT * FROM bookings WHERE user_id=? AND status='promise'", (user_id,)).fetchone()
+    if b:
+        new_T = max(b["eta_at"], now) + max(1, min(int(minutes), 120)) * 60
+        q = quote(conn, now, models, user_id, new_T)
+        if not q["ok"]:
+            alt = q["nearest"] or {}
+            raise parking.ParkingError("late_unsafe" if alt else "late_unsafe_none", t=q["t"], p=q["p"], old_t=b["eta_at"],
+                                       alt_t=alt.get("t"), alt_p=alt.get("p"))
+    return parking.update_eta(conn, now, user_id, minutes)
 
 
 def move(conn, now, models, user_id, T):

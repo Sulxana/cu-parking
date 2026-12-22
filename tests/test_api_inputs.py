@@ -687,7 +687,7 @@ def test_sim_valid_request_starts_one_run(c, no_sim):
     assert no_sim == [2]
 
 
-def test_sim_default_is_three_days(c, no_sim):
+def test_sim_default_is_eight_days(c, no_sim):
     """/api/admin/sim: no body -> the default of 3 days."""
     assert c.post("/api/admin/sim").get_json()["ok"]
-    assert no_sim == [3]
+    assert no_sim == [8]

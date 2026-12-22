@@ -133,7 +133,7 @@ const post = async (url, data) => (await fetch(url, { method: 'POST', headers: {
 
 const STABLE_SURE = 2, STABLE_UNSURE = 4, EMPTY_TO_RESET = 2, OPEN_MS = 5000, GAP_MS = 300;
 let mode = store.get('cu-gate-mode', 'enter');
-let running = false, streak = { label: null, n: 0 }, empty = 0, locked = null, closeT = null, pending = null;
+let running = false, streak = { label: null, n: 0 }, empty = 0, locked = null, refused = false, closeT = null, pending = null;
 
 document.documentElement.lang = lang;
 $('tTitle').textContent = t('title');
@@ -222,10 +222,11 @@ async function confirmOpen() {
 }
 
 async function decide(image, seen) {
-  locked = seen.plate;                                     // one decision per car, until the lane is empty
+  locked = seen.plate; refused = false;                    // one decision per car, until the lane is empty
   const r = await post('/api/camera', { image, gate: mode, act: true });
   if (!r.ok || !r.gate) return;
   const g = { ...r.gate, plate: r.gate.plate || seen.plate, driver: r.driver };
+  refused = !g.open && g.reason !== 'confirm';
   show(g, r.driver);
 }
 
@@ -238,6 +239,8 @@ async function tick() {
       if (!r.ok) status('', t(r.error === 'no_model' ? 'nomodel' : 'loading'));
       else {
         const v = r.vision; showSeen(v);
+        // refused, and then booked on the phone in front of the barrier: decide again, without driving away
+        if (refused && mode === 'enter' && v.plate === locked && v.ready) { locked = null; refused = false; streak = { label: null, n: 0 }; }
         if (!v.plate) {                                    // empty lane
           streak = { label: null, n: 0 };
           if (++empty >= EMPTY_TO_RESET && locked) { locked = null; if (!$('barrierCard').classList.contains('open')) idle(); }

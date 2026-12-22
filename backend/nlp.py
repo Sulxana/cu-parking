@@ -108,9 +108,19 @@ def _train(texts, labels):
     return vec, MultinomialNB(alpha=0.1).fit(vec.fit_transform(texts), labels)     # alpha chosen by cross-validation
 
 
-def cross_validate(k=5, seed=0):
-    """Honest accuracy: train on 4/5 of the phrases, test on the 1/5 it never saw, five times
-    (stratified, so every intent is in every fold). Returns (accuracy, number of phrases)."""
+def _gap(vec, clf, text):
+    """How far the best intent is ahead of the second one, in log-probability. Naive Bayes multiplies many
+    overlapping letter groups as if they were independent, so its percentage is almost always 99%;
+    this distance still tells a clear sentence from a doubtful one."""
+    s = sorted(clf.predict_joint_log_proba(vec.transform([text]))[0])
+    return float(s[-1] - s[-2])
+
+
+def cross_validate(k=5, seed=0, sure=0.9):
+    """Honest accuracy: train on 4/5 of the phrases, test on the 1/5 it never saw, five times (stratified,
+    so every intent is in every fold). Also the cut-off for acting alone: the smallest gap above which at
+    least `sure` of these unseen phrases were understood correctly.
+    Returns (accuracy, number of phrases, cut-off, share of phrases above it)."""
     import random
     rnd = random.Random(seed)
     folds = [[] for _ in range(k)]
@@ -119,14 +129,19 @@ def cross_validate(k=5, seed=0):
         rnd.shuffle(ex)
         for i, text in enumerate(ex):
             folds[i % k].append((text, intent))
-    right = total = 0
+    seen = []                                             # (gap, understood?) of every phrase, when unseen
     for i in range(k):
         train = [x for j, f in enumerate(folds) if j != i for x in f]
         vec, clf = _train([t for t, _ in train], [y for _, y in train])
         pred = clf.predict(vec.transform([t for t, _ in folds[i]]))
-        right += sum(p == y for p, (_, y) in zip(pred, folds[i]))
-        total += len(folds[i])
-    return right / total, total
+        seen += [(_gap(vec, clf, t), p == y) for p, (t, y) in zip(pred, folds[i])]
+    seen.sort(reverse=True)
+    right, cut, acts = 0, seen[0][0], 0
+    for n, (gap, ok) in enumerate(seen, 1):
+        right += ok
+        if right / n >= sure:
+            cut, acts = gap, n
+    return right / len(seen), len(seen), cut, acts / len(seen)
 
 
 TAKEN = re.compile(r"ჩემს?ი? ადგილ\w*[^.!?]*(დგას|დაკავებ|უჭირავს|სხვა)|(დგას|აყენია|სხვა\w*)[^.!?]* ჩემს ადგილ|"
@@ -144,18 +159,66 @@ def plate(text):
     return "-".join(m.groups()).upper() if m else None
 
 
+COMING = re.compile(r"(?:^|[\s,.!?])(მოვდივარ|გზაში ვარ|on my way|i.?m coming|still coming)(?=$|[\s,.!?])", re.I)
+NOT_COMING = re.compile(r"(?:^|[\s,.!?])(აღარ|არ|ვერ|not|can.?t|won.?t)(?=$|[\s,.!?])", re.I)
+ANSWERS = ("status", "price", "free", "other")           # these only give an answer, nothing changes: half the cut-off
+SCRIPT = {"11-ზე მოვალ": "book", "10 წუთით ვაგვიანებ": "late", "14:00-მდე ვრჩები": "leave",
+          "გააუქმე ჯავშანი": "cancel", "სად არის ჩემი ადგილი?": "status"}      # must survive every lesson
+
+
+def coming(text):
+    """"I am on my way" from a driver with a booking: a fixed phrase (the classifier has read it as "cancel")."""
+    return bool(COMING.search(text)) and not NOT_COMING.search(text)
+
+
+ONLY_TIME = re.compile(r"^(?:(?:დღეს|ხვალ|ზეგ|today|tomorrow|at)\s+)*\d{1,2}(?:[:.]\d{2})?\s*(?:-?\s*ზე|საათზე|am|pm)?\W*$", re.I)
+
+
+def _plain(text):
+    """The sentence without punctuation and with every number as #: "10 წუთით ვაგვიანებ" = "25 წუთით ვაგვიანებ"."""
+    return " ".join(re.sub(r"\d+", "#", re.sub(r"[^\w:]+", " ", text.lower())).split())
+
+
 class Parser:
     def __init__(self):
-        texts, labels = [], []
-        for intent, examples in EXAMPLES.items():
-            texts += examples
-            labels += [intent] * len(examples)
-        self.vec, self.clf = _train(texts, labels)
+        self.phrases = [(t, intent) for intent, examples in EXAMPLES.items() for t in examples]
+        self.accuracy, self.n, self.cut, self.acts = cross_validate()
+        self._fit([])
+
+    def _fit(self, lessons):
+        """Train on the examples + what drivers taught by a tap (a lesson counts three times)."""
+        rows = self.phrases + 3 * lessons
+        self.vec, self.clf = _train([t for t, _ in rows], [i for _, i in rows])
+        self.known = {_plain(t): i for t, i in self.phrases + lessons}
+        self.lessons = lessons
+
+    def load(self, lessons):
+        """The lessons kept in the database (none after a reset)."""
+        if lessons != self.lessons:
+            self._fit(lessons)
+
+    def teach(self, text, intent):
+        """One tap on "did you mean": the sentence joins the examples and the model is trained again
+        (about 50 ms). A lesson that would change the meaning of a basic phrase is dropped."""
+        old = self.lessons
+        self._fit([x for x in old if _plain(x[0]) != _plain(text)] + [(text, intent)])
+        if any(self.intent(t)[0] != i for t, i in SCRIPT.items()):
+            self._fit(old)
+            return False
+        return True
 
     def intent(self, text):
         probs = self.clf.predict_proba(self.vec.transform([text]))[0]
         ranked = sorted(zip(self.clf.classes_, probs), key=lambda x: -x[1])
-        return ranked[0][0], float(ranked[0][1]), [(c, round(float(p), 2)) for c, p in ranked[:3]]
+        top = [(str(c), round(float(p), 2)) for c, p in ranked[:3]]
+        known = self.known.get(_plain(text))
+        return (known, 1.0, top) if known else (str(ranked[0][0]), float(ranked[0][1]), top)
+
+    def sure(self, text):
+        """May the app act alone? Yes for a known sentence, or if the best intent is far enough ahead."""
+        if _plain(text) in self.known or (ONLY_TIME.match(text.strip()) and self.intent(text)[0] == "book"):
+            return True                                   # a known sentence, or just "tomorrow at 11"
+        return _gap(self.vec, self.clf, text) >= self.cut * (.5 if self.intent(text)[0] in ANSWERS else 1)
 
     @staticmethod
     def slots(text, now_ts):

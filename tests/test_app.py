@@ -169,6 +169,44 @@ def test_nlp_understands_georgian_and_english(c):
     assert r["reply"] == "nlp_booked" and r["params"]["spot"].startswith("D")
 
 
+def test_assistant_asks_when_unsure_and_learns_from_a_tap(c):
+    """In doubt nothing changes and the driver chooses; the choice is learned; "prepare demo" forgets it."""
+    spot = free_regular(c)[0]
+    assert c.post("/api/book", json={"user_id": 2, "spot_id": spot, "eta_min": 10}).get_json()["ok"]
+    before = c.get("/api/state?user_id=2").get_json()["my"]
+    say = lambda text, **kw: c.post("/api/nlp", json={"user_id": 2, "text": text, **kw}).get_json()
+    r = say("ხიდზე საცობია")                                                  # "a traffic jam on the bridge"
+    assert r["reply"] == "nlp_ask" and r["confirm"] == "intent" and "late" in [i for i, _ in r["top"]]
+    my = c.get("/api/state?user_id=2").get_json()["my"]
+    assert (my["status"], my["eta_at"]) == (before["status"], before["eta_at"])
+    r = say("ხიდზე საცობია", intent="late")
+    assert r["reply"] == "nlp_late" and r["learned"]
+    assert say("საცობია ხიდზე, ვერ ვიძვრი")["reply"] == "nlp_late"             # a similar sentence is clear now
+    assert say("ხიდზე", intent="drop table")["error"] == "bad_input"
+    c.post("/api/admin/demo", json={})
+    assert A.parser.lessons == [] and not A.parser.sure("ხიდზე საცობია")
+
+
+def test_a_lesson_never_breaks_the_basic_phrases():
+    p = nlp.Parser()
+    for text in ("11-ზე", "მოვალ", "11-ზე მოვალ ალბათ"):
+        for _ in range(3):
+            p.teach(text, "cancel")
+    assert all(p.intent(t)[0] == i and p.sure(t) for t, i in nlp.SCRIPT.items())
+
+
+def test_on_my_way_is_never_read_as_a_cancellation(c):
+    spot = free_regular(c)[0]
+    c.post("/api/book", json={"user_id": 2, "spot_id": spot})
+    for text in ("მოვდივარ", "კი, მოვდივარ", "I'm coming"):
+        assert c.post("/api/nlp", json={"user_id": 2, "text": text}).get_json()["reply"] == "nlp_status_hold"
+        assert c.post("/api/nlp", json={"user_id": 3, "text": text}).get_json()["reply"] == "nlp_ask"
+    assert not nlp.coming("აღარ მოვდივარ") and not nlp.coming("I'm not coming")
+    A.conn.execute("UPDATE bookings SET asked_at=? WHERE plate='BB-002-BB'", (A.clock.now(),))
+    assert c.post("/api/nlp", json={"user_id": 2, "text": "კი, მოვდივარ"}).get_json()["reply"] == "nlp_late"
+    assert "answer_by" not in c.get("/api/state?user_id=2").get_json()["my"]
+
+
 def test_nlp_is_safe_with_chat_time_and_negation(c):
     """Greetings are off-topic, 'tomorrow' is too far, past times mean tomorrow, negation excludes a zone,
     and a typed cancellation is only a question until the driver confirms it."""

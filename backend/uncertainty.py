@@ -118,6 +118,16 @@ def stream(seed, *key):
     return np.random.default_rng([seed & 0xFFFFFFFF] + [zlib.crc32(repr(k).encode()) for k in key])
 
 
+def unknown_share(rate, known, hour, now):
+    """The usual number of drivers in an hour (ML) includes those who have already told us that they are
+    coming. They are simulated one by one, so they are taken out of the average: nobody is counted twice.
+    known: [(arrival, P(comes))]. A driver who arrives within 30 minutes counts less: most of such drivers
+    have claimed their spot before now, and availability() has left them out already."""
+    usual = rate(hour) * (hour + 3600 - max(hour, now)) / 60
+    k = sum(p * min(1.0, (t - now) / 1800) for t, p in known if hour <= t < hour + 3600 and t > now)
+    return max(0.0, 1 - k / usual) if usual > 0 else 1.0
+
+
 def availability(world, now, my_types, times, seed=0, n=400, wait_min=5, lead_min=15, extra=None):
     """P(a spot this driver may use is free by T + wait) for every T in `times`.
 
@@ -137,7 +147,8 @@ def availability(world, now, my_types, times, seed=0, n=400, wait_min=5, lead_mi
            parked   [(spot, key, leave(rng, n) -> timestamps)],
            holds    [(spot, key, p_come, arrive(rng, n) -> timestamps, stay(rng, n) -> minutes, free_if_noshow)],
            promises [(T, types, key, p_come, stay(rng, n) -> minutes)], the earlier given first,
-           rate(ts) per minute, walkin_stay(rng, ts, n) in minutes.
+           rate(ts) per minute, walkin_stay(rng, ts, n) in minutes,
+           known [(arrival, P(comes))]: the promised and booked drivers, see unknown_share.
     extra: one more promise (same tuple) treated as given last; its own success is the last number.
     Returns {"p": [P for each T], "promises": [share of futures in which each promise is kept]}.
     """
@@ -168,6 +179,9 @@ def availability(world, now, my_types, times, seed=0, n=400, wait_min=5, lead_mi
         arrive = hour + rng.random(m) * 3600
         claim = arrive - rng.random(m) * 30 * 60
         leave = arrive + world["walkin_stay"](rng, hour, m) * 60
+        if world.get("known"):                              # some of the usual drivers are already on our list
+            keep = stream(seed, "known", int(hour)).random(m) < unknown_share(world["rate"], world["known"], hour, now)
+            claim = np.where(keep, claim, np.inf)
         for f, c, l in zip(np.repeat(np.arange(n), counts).tolist(), claim.tolist(), leave.tolist()):
             if now <= c <= last:                            # claims before now are already bookings we can see
                 walkins[f].append((c, 1, l))

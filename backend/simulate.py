@@ -43,6 +43,7 @@ from promises import COMPENSATION, RELEASE_P, THRESHOLD
 from promises import GRACE_MIN as GRACE, LEAD_MIN as LEAD, WAIT_MIN as WAIT       # the rules of the real system
 
 CAPACITY = 37                 # regular spots (VIP and accessible spots are not part of this demand)
+COUNT_KNOWN = True            # known drivers are taken out of the average (uncertainty.unknown_share)
 SAMPLES = 100                 # Monte Carlo futures per decision inside the simulation (the app uses 400)
 BINS = (0, .2, .5, .8, .95, 1.01)                       # calibration groups: what the system said
 
@@ -137,7 +138,7 @@ def run(drivers, policy, models, tariffs, rng):
                     push(take - LEAD * 60, "convert", d)
                     continue
                 if p_T is not None:
-                    push(max(now, T - LEAD * 60), "probe", {"T": T, "p": p_T})      # no promise: was the low chance true?
+                    push(max(now, T - LEAD * 60), "probe", {"T": T, "p": p_T, "d": d})      # no promise: was the low chance true?
             # classic booking (or a promise was not possible): book a free spot at most 60 min ahead
             push(max(now, d["want"] - 3600), "book", d)
         elif kind == "book":
@@ -163,7 +164,8 @@ def run(drivers, policy, models, tariffs, rng):
                 stats["revenue"] -= COMPENSATION
                 push(now, "gate", d)
         elif kind == "probe":
-            if yard.free():
+            own = d["d"]                                       # the asker may have taken the last spot: it was there
+            if yard.free() or own.get("parked") or (own.get("occ") is not None and yard.spots.get(own.get("spot")) is own["occ"]):
                 said.append((d["p"], True))
             elif now < d["T"] + WAIT * 60:
                 push(now + 60, "probe", d)
@@ -239,7 +241,7 @@ def plan(d, T, now, pool):
 
 def world(yard, now, models, drivers):
     """What the system knows at `now`, as samplers for uncertainty.availability."""
-    spots, parked, holds = {}, [], []
+    spots, parked, holds, known = {}, [], [], []
     for s, occ in yard.spots.items():
         spots[s] = "regular"
         if occ is None:
@@ -252,6 +254,7 @@ def world(yard, now, models, drivers):
             m = (now - occ["start"]) / 60
             eta_min = (occ["eta"] - occ["start"]) / 60
             p_come = 1 - uncertainty.no_show_probability(d["p"], m, eta_min)
+            known.append((occ["eta"], p_come))
             rel = uncertainty.release_minute(d["p"], eta_min, RELEASE_P)
             holds.append((s, d["id"], p_come, lambda r, n, c=occ["start"], mm=m, e=eta_min:
                           np.maximum(now, c + uncertainty.sample_arrival_minutes(r, n, mm, e) * 60),
@@ -260,7 +263,8 @@ def world(yard, now, models, drivers):
              for d in sorted((d for d in drivers if d.get("promise")), key=lambda d: d["promise"])
              if d.get("spot") is None and d["promise"] > now - GRACE * 60]
     return {"spots": spots, "parked": parked, "holds": holds, "promises": given,
-            "rate": models.rates.per_minute, "walkin_stay": models.walkin_stay}
+            "rate": models.rates.per_minute, "walkin_stay": models.walkin_stay,
+            "known": known + [(p[0], p[3]) for p in given] if COUNT_KNOWN else []}
 
 
 def compare(models, tariffs, now, days=2, seed=5):

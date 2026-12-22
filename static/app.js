@@ -44,7 +44,7 @@ const diffBadge = (etaTs, arr) => {
 async function api(path, body) {
   const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
   const j = await r.json();
-  if (j.ok === false) toast(I18N[lang]['e_' + j.error] || t('e_generic'));
+  if (j.ok === false && !String(j.error).startsWith('late_unsafe')) toast(I18N[lang]['e_' + j.error] || t('e_generic'));
   return j;
 }
 let toastTimer;
@@ -348,7 +348,7 @@ function progress(m) {
 /* the assistant is on every driver screen: before, during and after a booking */
 function askBox() {
   return `<form class="ask mt12" id="askForm"><input id="ask" autocomplete="off" enterkeyhint="send" placeholder="${t(S.my && ['hold', 'parked', 'promise'].includes(S.my.status) ? 'ask_ph_active' : 'ask_ph')}" aria-label="${t('ask_ph')}"><button type="submit" class="ask-go" aria-label="${t('send')}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l15-7-5 15-3-6z" fill="currentColor"/></svg></button></form>
-    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${chatText(chat)}<small>${t('nlp_intent', { i: t('i_' + chat.intent), c: Math.round(chat.confidence * 100) })}</small>${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}${chat.confirm === 'taken' ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="taken-go" data-plate="${esc(chat.params.plate || '')}">${t('taken_go')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}${chat.confirm === 'promise_alt' && chat.params ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="p-accept" data-t="${chat.params.alt_t}">${t('yes_at', { t: hm(chat.params.alt_t) })}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}</div>` : ''}</div>`;
+    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${chatText(chat)}${chat.confirm === 'intent' ? '' : `<small>${t(chat.learned ? 'nlp_learned' : 'nlp_intent', { i: t('i_' + chat.intent) })}</small>`}${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}${chat.confirm === 'intent' ? `<div class="grid2 mt8">${chat.top.filter(x => x[0] !== 'other').slice(0, 3).map(x => `<button type="button" class="btn sm" data-act="nlp-mean" data-i="${esc(x[0])}">${t('i_' + x[0])}</button>`).join('')}<button type="button" class="btn sm ghost" data-act="nlp-no">${t('something_else')}</button></div>` : ''}${chat.confirm === 'taken' ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="taken-go" data-plate="${esc(chat.params.plate || '')}">${t('taken_go')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}${['promise_alt', 'promise_move'].includes(chat.confirm) && chat.params ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="p-accept" ${chat.confirm === 'promise_move' ? 'data-mv="1" ' : ''}data-t="${chat.params.alt_t}">${t('yes_at', { t: hm(chat.params.alt_t) })}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}</div>` : ''}</div>`;
 }
 // a simulation never makes a promise certain: 399 of 400 futures is shown as ">99%", not 100%
 const pctTxt = p => (p >= .995 ? '>99' : Math.round((p || 0) * 100)) + '%';
@@ -422,7 +422,7 @@ function driverView() {
       <button type="button" class="btn pri full mt16" data-act="ack" data-bid="${my.id}">${t('ok')}</button></div>`];
   }
   if (my && my.status === 'promise') {
-    const risky = my.risk != null && my.risk < .5;
+    const risky = my.risk != null && my.risk < .75;
     return ['promise' + my.id, `<div class="card"><div class="between" style="align-items:center"><p class="eyebrow" style="margin:0">${t('promise_title')} · <b style="color:var(--ink)">${hm(my.eta_at)}</b></p><span class="chip ${risky ? 'warn' : 'acc'}" data-k="risk">${t('p_now', { p: pctTxt(my.risk ?? my.p_accept) })}</span></div>
       <div class="between mt12"><p class="hero" data-k="min">${dur(my.minutes_to_assign)}</p><p class="hero">${pctTxt(my.p_accept)}</p></div>
       <p class="mut" style="margin:4px 0 0" data-k="assign">${t('p_assign_at', { t: hm(my.assign_at) })}</p>
@@ -508,15 +508,15 @@ function estimate(etaMin) {
 function chatText(r) {
   if (r.reply === 'nlp_price') return t('nlp_price', { p: money((r.params || {}).p) });
   const p = { ...(r.params || {}) };
-  for (const k of ['t', 'a', 'alt_t']) if (p[k]) p[k] = hm(p[k]);          // times
+  for (const k of ['t', 'a', 'alt_t', 'old_t']) if (p[k]) p[k] = hm(p[k]);          // times
   for (const k of ['p', 'alt_p']) if (typeof p[k] === 'number') p[k] = pctTxt(p[k]);   // chances
   if (r.reply === 'nlp_booked' && p.eta) return t('nlp_booked_eta', p);
   return I18N[lang][r.reply] ? t(r.reply, p) : t('e_generic');
 }
-async function ask(text) {
+async function ask(text, intent) {
   if (!text.trim()) return;
   haptic();
-  const r = await (await fetch('/api/nlp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: userId, text }) })).json();
+  const r = await (await fetch('/api/nlp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: userId, text, intent }) })).json();
   chat = r;
   if (['nlp_booked', 'nlp_cancelled', 'nlp_promised', 'nlp_late', 'nlp_leave'].includes(r.reply)) toast(chatText(r));
   const i = $('ask'); if (i) i.value = '';
@@ -654,7 +654,7 @@ function aiCard() {
   const rows = [
     [t('ai_fc'), t('ai_fc_v', { m: dec(String(o.mae)), n: o.trained_on })],
     [t('ai_stay'), t('ai_stay_v', { m: o.stay_mae, b: o.stay_base, n: o.stay_n })],
-    [t('ai_nlp'), o.nlp_acc != null ? t('ai_nlp_v', { a: Math.round(o.nlp_acc * 100), n: o.nlp_n }) : '—'],
+    [t('ai_nlp'), o.nlp_acc != null ? t('ai_nlp_v', { a: Math.round(o.nlp_acc * 100), n: o.nlp_n, s: Math.round(o.nlp_acts * 100) }) : '—'],
     [t('ai_cam'), cam.cv_accuracy != null ? t('ai_cam_cv', { a: Math.round(cam.cv_accuracy * 100), n: cam.images, k: cam.cv_folds }) : cam.accuracy != null ? t('ai_cam_v', { a: Math.round(cam.accuracy * 100), n: cam.images }) : '—'],
   ];
   return `<details><summary>${t('ai_title')}</summary><div>${rows.map(([k, v]) => `<div class="li"><div><span class="plate" style="letter-spacing:0">${k}</span><small>${v}</small></div></div>`).join('')}<p class="mut" style="font-size:13px;margin-top:8px">${t('ai_note')}</p></div></details>`;
@@ -793,8 +793,8 @@ async function quotePromise(params) {
   } catch (e) { if (pv) { pv.loading = false; pv.err = t('e_generic'); } }
   render(true);
 }
-async function acceptPromise(ts) {
-  const move = pv && pv.move;
+async function acceptPromise(ts, mv) {
+  const move = mv || (pv && pv.move);
   const j = await api(move ? '/api/promise/move' : '/api/promise', { user_id: userId, t: +ts });
   if (j.ok) { pv = null; chat = null; toast(t('p_given', { t: hm(j.result.t), p: pctTxt(j.result.p) })); }
   else if (pv && j.error) { pv.err = (I18N[lang]['e_' + j.error] || t('e_generic')) + (j.error === 'low_chance' ? ` · ${pctTxt(j.p)}` : ''); render(true); }
@@ -814,7 +814,7 @@ $('panel').addEventListener('click', async e => {
     pv.custom = v; pv.tmr = tm; quotePromise({ hhmm: v, day: tm ? 1 : 0 }); return;
   }
   if (b.dataset.act === 'p-pick') { haptic(); quotePromise({ t: +b.dataset.t }); return; }
-  if (b.dataset.act === 'p-accept') { haptic(); await acceptPromise(b.dataset.t); return; }
+  if (b.dataset.act === 'p-accept') { haptic(); await acceptPromise(b.dataset.t, b.dataset.mv); return; }
   const me = S.users.find(u => u.id === userId);
   const a = b.dataset.act;
   if (b.dataset.eta !== undefined) { haptic(); eta = b.dataset.eta ? +b.dataset.eta : null; render(true); return; }
@@ -825,10 +825,11 @@ $('panel').addEventListener('click', async e => {
   haptic();
   if (a === 'book') { const j = await api('/api/book', { user_id: userId, spot_id: sel, eta }); if (j.ok) { sel = null; eta = null; best = null; drawRoute(); } }
   else if (a === 'cancel') await api('/api/cancel', { user_id: userId });
-  else if (a === 'late') { const j = await api('/api/eta', { user_id: userId, minutes: +b.dataset.m }); if (j.ok) toast(t('late_done', { t: hm(j.result.eta) })); }
+  else if (a === 'late') { const j = await api('/api/eta', { user_id: userId, minutes: +b.dataset.m }); if (j.ok) toast(t('late_done', { t: hm(j.result.eta) })); else if (String(j.error).startsWith('late_unsafe')) chat = { ok: false, intent: 'late', reply: 'e_' + j.error, confirm: j.alt_t ? 'promise_move' : null, params: j }; }
   else if (a === 'leave') { const j = await api('/api/leave', { user_id: userId, in: +b.dataset.in }); if (j.ok) toast(t('leave_done', { t: hm(j.result.leave_at) })); }
   else if (a === 'nlp-yes') { const j = await api('/api/cancel', { user_id: userId }); chat = j.ok ? { ...chat, confirm: null, reply: 'nlp_cancelled' } : null; }
-  else if (a === 'nlp-no') chat = { ...chat, confirm: null, reply: 'nlp_kept' };
+  else if (a === 'nlp-no') chat = { ...chat, confirm: null, reply: chat.confirm === 'intent' ? 'nlp_unknown' : 'nlp_kept' };
+  else if (a === 'nlp-mean') return ask(chat.text, b.dataset.i);
   else if (a === 'taken' || a === 'taken-x') { takenOpen = a === 'taken'; render(true); if (takenOpen) $('tkPlate').focus(); return; }
   else if (a === 'taken-go') {
     const plate = b.dataset.plate ?? $('tkPlate').value.trim();

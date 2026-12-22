@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS bookings (
     sim_leave REAL);          -- "live yard" simulation only: when this anonymous car really leaves (hidden from the models)
 CREATE TABLE IF NOT EXISTS cases (       -- a spot taken by a car nobody recognised: the guard looks for it
     booking_id INTEGER PRIMARY KEY, spot_id TEXT, since REAL, seen TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS phrases (     -- sentences the assistant learned from a tap (no driver is stored)
+    text TEXT PRIMARY KEY, intent TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS tariffs (
     id INTEGER PRIMARY KEY, start_h INTEGER, end_h INTEGER, price REAL, label TEXT);
 CREATE TABLE IF NOT EXISTS events (
@@ -47,7 +49,7 @@ CREATE TABLE IF NOT EXISTS prices (      -- hourly prices chosen by ML + Optimiz
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 """
 
-SCHEMA_VERSION = 9   # bump when the schema or demo users change: the demo database is rebuilt
+SCHEMA_VERSION = 10   # bump when the schema or demo users change: the demo database is rebuilt
 
 DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
     (1, "გიორგი", "student", "AA-001-AA", 0, 20.0),
@@ -83,7 +85,8 @@ def reset(conn, now, seed_live=True):
                        "DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS tariffs;"
                        "DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS occupancy;"
                        "DROP TABLE IF EXISTS visits; DROP TABLE IF EXISTS attempts;"
-                       "DROP TABLE IF EXISTS prices; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS cases;")
+                       "DROP TABLE IF EXISTS prices; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS cases;"
+                       "DROP TABLE IF EXISTS phrases;")
     conn.executescript(SCHEMA)
     for s in build_spots():
         conn.execute("INSERT INTO spots VALUES (?,?,?,?,?)",
