@@ -121,37 +121,43 @@ def test_driver_with_an_empty_balance_stays_until_cash(c):
     assert balance() == pytest.approx(.1)
 
 
-def test_paying_in_the_app_first_then_leaving_costs_nothing_more(c):
+def test_nobody_can_pay_before_the_exit(c):
+    """No early payment: the meter runs until the car is at the barrier, and it is charged there once, for all the time."""
     driver_in(c)
-    b = balance()
-    p = post(c, "/api/pay", user_id=1)["result"]
-    assert "gate" not in p and inside("AA-001-AA")                               # paid, but not at the barrier yet
-    assert post(c, "/api/pay", user_id=1)["error"] == "already_paid"
-    jump(c, 10)
+    assert c.post("/api/pay", json={"user_id": 1}).status_code in (404, 405)
+    early = post(c, "/api/gate/check", plate="AA-001-AA")["result"]["due"]
+    jump(c, 60)
     r = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]
-    assert r["open"] and balance() == pytest.approx(b - p["paid"]) and r["total"] == pytest.approx(p["paid"])
+    assert r["open"] and r["total"] > early and payments("AA-001-AA") == [("balance", r["total"])]
 
 
-def test_staying_after_paying_costs_only_the_difference(c):
-    driver_in(c)
-    p = post(c, "/api/pay", user_id=1)["result"]["paid"]
-    jump(c, 40)
-    A.conn.execute("UPDATE users SET balance=0 WHERE id=1")
-    r = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]
-    assert not r["open"] and 0 < r["due"] < r["total"] and r["paid"] == pytest.approx(p)
-    assert post(c, "/api/gate/exit", plate="AA-001-AA", pay="cash", amount=r["due"])["result"]["open"]
-    assert [m for m, _ in payments("AA-001-AA")] == ["balance", "cash"]
-
-
-def test_driver_pays_in_front_of_the_barrier_and_it_opens_by_itself(c):
+def test_top_up_in_front_of_the_barrier_charges_and_opens_by_itself(c):
     driver_in(c)
     A.conn.execute("UPDATE users SET balance=0 WHERE id=1")
-    assert not post(c, "/api/gate/exit", plate="AA-001-AA")["result"]["open"]
+    due = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]["due"]
     assert c.get("/api/state?role=driver&user_id=1").get_json()["my"]["at_exit"]
-    assert post(c, "/api/pay", user_id=1)["error"] == "low_balance"
-    post(c, "/api/topup", user_id=1, amount=10)
-    r = post(c, "/api/pay", user_id=1)["result"]
+    r = post(c, "/api/topup", user_id=1, amount=round(due / 2, 2))["result"]
+    assert not r["gate"]["open"] and inside("AA-001-AA") and not payments("AA-001-AA")       # not enough yet
+    r = post(c, "/api/topup", user_id=1, amount=10)["result"]
     assert r["gate"]["open"] and not inside("AA-001-AA") and lanes(c)["exit"]["open"]
+    assert payments("AA-001-AA") == [("balance", r["gate"]["total"])]
+
+
+def test_top_up_on_the_spot_charges_nothing(c):
+    driver_in(c)
+    assert post(c, "/api/topup", user_id=1, amount=10)["result"] == {}
+    assert inside("AA-001-AA") and not payments("AA-001-AA")
+
+
+def test_top_up_while_the_guard_only_looks_at_the_bill(c):
+    """The guard may open the bill of a car that still stands on its spot: nothing is charged, only the card is new."""
+    driver_in(c)
+    A.conn.execute("UPDATE users SET balance=0 WHERE id=1")
+    assert not post(c, "/api/gate/check", plate="AA-001-AA")["result"]["can_balance"]
+    assert not c.get("/api/state?role=driver&user_id=1").get_json()["my"]["at_exit"]
+    post(c, "/api/topup", user_id=1, amount=10)
+    assert lanes(c)["exit"]["can_balance"] and inside("AA-001-AA") and not payments("AA-001-AA")
+    assert post(c, "/api/gate/exit", plate="AA-001-AA", pay="balance")["result"]["open"]
 
 
 def test_the_second_press_charges_nothing(c):

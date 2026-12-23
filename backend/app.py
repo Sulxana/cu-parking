@@ -263,7 +263,7 @@ def state(user_id, role="admin"):
                 price_fn = parking.booking_price(conn, r)
                 my["live_cost"] = 0.0 if r["free"] else pricing.park_cost(price_fn, r["arrived_at"], now)
                 my["bill"] = parking.bill(conn, r, now)
-                my["at_exit"] = lane_waits(r["plate"])
+                my["at_exit"] = lane_waits(r["plate"]) and not lanes["exit"].get("quote")
                 my["price_now"] = price_fn(now)
                 pool = models.pool(r["id"], r["arrived_at"], r["role"] or "student", r["user_id"])
                 my["can_report"] = disputes.can_report(r, now)
@@ -689,21 +689,6 @@ def api_clear():
     return jsonify({"ok": True})
 
 
-@app.post("/api/pay")
-def api_pay():
-    """The driver pays from the app balance. If the car already stands at the exit, the barrier opens by itself."""
-    b = body()
-    uid = user_of(b)
-    amount = None if b.get("amount") is None else number(b, "amount", 0, 10 ** 4, error="bad_amount")
-
-    def pay(conn, now):
-        r = parking.pay_in_app(conn, now, uid, amount)
-        if lane_waits(r["plate"]):
-            r["gate"] = exit_gate(conn, now, r["plate"], by="app")
-        return r
-    return run(pay)
-
-
 @app.get("/api/camera/status")
 def api_camera_status():
     report = {}
@@ -798,15 +783,22 @@ def api_camera():
 
 @app.post("/api/topup")
 def api_topup():
-    """Simulated payment: add money to a demo driver's virtual balance."""
+    """Simulated payment: add money to a demo driver's virtual balance. If this driver's car stands at the exit
+    only because the balance was too small, it is charged now and the barrier opens."""
     b = body()
     uid, amount = user_of(b), round(number(b, "amount", 0, 500, default=10, error="bad_amount"), 2)
-    with lock:
+
+    def topup(conn, now):
         if not conn.execute("UPDATE users SET balance = balance + ? WHERE id=?", (amount, uid)).rowcount:
             raise parking.ParkingError("not_found")
-        db.log(conn, clock.now(), "topup", user=uid, amount=amount)
+        db.log(conn, now, "topup", user=uid, amount=amount)
         conn.commit()
-    return jsonify({"ok": True})
+        plate = conn.execute("SELECT plate FROM users WHERE id=?", (uid,)).fetchone()["plate"]
+        if not lane_waits(plate):
+            return {}
+        # the guard was only looking at the bill: show the new balance, the car may still be on its spot
+        return {"gate": exit_gate(conn, now, plate, quote=bool(lanes["exit"].get("quote")), by="app")}
+    return run(topup)
 
 
 @app.post("/api/gate/exit")

@@ -415,15 +415,13 @@ function promiseSheet() {
   }
   return ['psheet' + (pv.move ? 'm' : ''), `<div class="card">${head}<div class="mt12">${quick}</div>${custom}${res}</div>`];
 }
-/* paying from the app balance: before driving to the exit, or in front of the barrier */
+/* the exit camera charges the balance by itself, so there is no "pay" button: the driver only hears in time
+   that the balance is too small, and how much is enough (with 1 GEL to spare, the meter is running) */
 function payBox(my, me) {
-  const bl = my.bill || {};
-  if (bl.leave_by) return `<div class="banner ok mt12" data-k="paid">✓ ${t('pay_until', { t: hm(bl.leave_by) })}</div>`;
-  if (!(bl.due > 0)) return '';
-  const low = me.balance < bl.due;
-  const inner = `${my.at_exit ? `<p class="h3" style="margin:0 0 8px">${t('pay_at_exit')}</p>` : ''}${low ? `<p class="mut" style="margin:0 0 8px">${t('pay_low', { m: money(me.balance) })}</p><button type="button" class="btn acc full" data-act="topup">${t('pay_topup')}</button>`
-    : `<button type="button" class="btn ${my.at_exit ? 'acc' : 'pri'} full" data-act="pay" data-due="${bl.due}">${t('pay_btn', { m: money(bl.due) })}</button>`}`;
-  return `<div class="mt12 ${my.at_exit ? 'askbox' : ''}" data-k="paybox">${inner}</div>`;
+  const due = (my.bill || {}).due;
+  if (!(due > me.balance)) return '';
+  const n = Math.min(500, Math.ceil((due + 1 - me.balance) / 10) * 10);
+  return `<div class="mt12 askbox" data-k="paybox">${my.at_exit ? `<p class="h3" style="margin:0 0 8px">${t('pay_at_exit')}</p>` : ''}<p class="mut" style="margin:0 0 8px">${t('pay_low', { m: money(me.balance) })}</p><button type="button" class="btn acc full" data-act="topup" data-m="${n}">${t('pay_topup', { n })}</button></div>`;
 }
 /* tap the balance at the top: add money (simulated, and it says so) */
 function walletCard(me) {
@@ -495,7 +493,7 @@ function driverView() {
       ${moved ? `<div class="banner ok mt8">${t('taken_new', { s: my.spot_id })}</div>` : ''}
       <div class="between mt8"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${my.free ? t('pm_free') : money(my.bill ? my.bill.due + (my.bill.paid || 0) : my.live_cost + (my.hold_cost || 0))}</p></div>
       ${payBox(my, me)}${taken}
-      <p class="mut mt12" data-k="rate">${my.free ? t('free_vip') : t('now_rate', { p: money(my.price_now) }) + (my.bill && my.bill.leave_by ? '' : ' · ' + t('exit_at_gate'))}</p>
+      <p class="mut mt12" data-k="rate">${my.free ? t('free_vip') : t('now_rate', { p: money(my.price_now) }) + ' · ' + t('exit_at_gate')}</p>
       <div class="leave mt12"><p class="h3 tight">${t('leave_q')}</p>${lp ? `<span class="mut" data-k="leave">${lp.declared ? t('leave_said', { t: hm(lp.median) }) : t('leave_pred', { t: hm(lp.median) })}</span>` : ''}</div>
       <div class="opts four mt8">${[30, 60, 120, 180].map(m => `<button type="button" class="opt" data-act="leave" data-in="${m}">${m < 60 ? `${m} ${t('min')}` : `${m / 60} ${t('h')}`}</button>`).join('')}</div>
       ${askBox()}</div>`];
@@ -542,7 +540,7 @@ function driverView() {
 }
 const isTmr = ts => new Date(ts * 1000).getDate() !== new Date(S.now * 1000).getDate();
 const when = ts => isTmr(ts) ? t('tmr_at', { t: hm(ts) }) : hm(ts);                  // "tomorrow 10:00"
-const topupBtn = () => `<button type="button" class="btn acc full mt8" data-act="topup">${t('pay_topup')}<span class="tag">${t('demo')}</span></button>`;
+const topupBtn = () => `<button type="button" class="btn acc full mt8" data-act="topup">${t('pay_topup', { n: 10 })}<span class="tag">${t('demo')}</span></button>`;
 /* cancelling is two taps, and the first one says what it costs */
 const cancelRow = (normal, q) => !askCancel ? normal : `<div class="askbox mt12"><p class="h3 tight">${q}</p><div class="grid2 mt12"><button type="button" class="btn sm bad" data-act="cancel">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="cancel-no">${t('no_keep')}</button></div></div>`;
 /* the hourly price at a moment: the day's optimised prices, or the tariff table */
@@ -1064,14 +1062,13 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'saw') { const j = await api('/api/guard/saw', { case: +b.dataset.case, spot_id: b.dataset.spot, empty: !!b.dataset.empty }); if (j.ok && j.result.solved) toast(t('case_done')); }
   else if (a === 'ack') { seenReceipt = +b.dataset.bid; store.set('cu-receipt', seenReceipt); }
   else if (b.dataset.check) { await checkPlate(b.dataset.check); return; }
-  else if (['let-out', 'admit', 'confirm', 'lane-x', 'pay'].includes(a)) {
+  else if (['let-out', 'admit', 'confirm', 'lane-x'].includes(a)) {
     if (busy) return;                                    // a second tap never pays twice
     busy = true; b.disabled = true;
     try {
       if (a === 'let-out') await api('/api/gate/exit', { plate: b.dataset.plate, pay: b.dataset.pay || null, amount: b.dataset.due ? +b.dataset.due : null });
       else if (a === 'admit') { const j = await api('/api/guard/register', { plate: b.dataset.plate, name: $('ad-name').value.trim(), spot_id: $('ad-spot').value || null }); if (j.ok) { guestOpen = false; sel = null; $('ad-name').value = ''; $('ad-spot').value = ''; } }
       else if (a === 'lane-x') await api('/api/gate/clear', { kind: b.dataset.kind });
-      else if (a === 'pay') { const j = await api('/api/pay', { user_id: userId, amount: +b.dataset.due }); if (j.ok) toast(j.result.gate && j.result.gate.open ? t('pay_opened') : t('pay_done', { t: hm(j.result.leave_by) })); }
       else { const x = [S.lanes.enter, S.lanes.exit].filter(l => l.reason === 'confirm').sort((p, q) => q.n - p.n)[0];
         if (x) await api(x.kind === 'exit' ? '/api/gate/check' : '/api/gate/enter', x.kind === 'exit' ? { plate: x.plate } : { plate: x.plate, confidence: x.confidence, confirmed: true }); }
     } finally { busy = false; b.disabled = false; }
@@ -1080,7 +1077,7 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'scan-in' || a === 'scan-out') { await scan(a === 'scan-in' ? 'enter' : 'exit'); return; }
   else if (a === 'topup') {
     const j = await api('/api/topup', { user_id: userId, amount: +b.dataset.m || 10 });
-    if (j.ok) { wallet = false; toast(t('topped', { n: +b.dataset.m || 10 })); if (chat && chat.reply === 'e_low_balance') chat = null; if (pv && pv.low) { pv.low = false; await quotePromise({ t: pv.q.t }); } }
+    if (j.ok) { wallet = false; toast(j.result.gate && j.result.gate.open ? t('pay_opened') : t('topped', { n: +b.dataset.m || 10 })); if (chat && chat.reply === 'e_low_balance') chat = null; if (pv && pv.low) { pv.low = false; await quotePromise({ t: pv.q.t }); } }
   }
   else if (a === 'dyn') { await api('/api/admin/dynamic', { on: !S.dynamic }); }
   else if (a === 'live') { await api('/api/admin/live', { on: !S.live }); }

@@ -234,7 +234,7 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
     return {"open": True, "spot": b["spot_id"], "diff": diff, "why": proof}
 
 
-EXIT_MIN = 15        # minutes to drive out after paying; a price told to the driver also holds this long
+QUOTE_MIN = 15       # an amount told to the driver at the exit holds this long (looking for coins)
 
 
 def bill(conn, b, now, price=None):
@@ -243,11 +243,9 @@ def bill(conn, b, now, price=None):
     hold = b["hold_cost"] or 0.0
     park = 0.0 if b["free"] else pricing.park_cost(booking_price(conn, b, price), b["arrived_at"], now)
     total, paid = round(hold + park, 2), round(b["paid"] or 0.0, 2)
-    in_time = b["paid_at"] is not None and now - b["paid_at"] <= EXIT_MIN * 60      # paid, and still on the way out
-    due = 0.0 if b["free"] or in_time else max(0.0, round(total - paid, 2))
-    return {"hold_cost": hold, "park_cost": park, "total": paid if in_time else total, "paid": paid, "due": due,
-            "free": bool(b["free"]), "minutes": max(0, int((now - b["arrived_at"]) / 60)),
-            "leave_by": b["paid_at"] + EXIT_MIN * 60 if in_time else None}
+    due = 0.0 if b["free"] else max(0.0, round(total - paid, 2))
+    return {"hold_cost": hold, "park_cost": park, "total": total, "paid": paid, "due": due,
+            "free": bool(b["free"]), "minutes": max(0, int((now - b["arrived_at"]) / 60))}
 
 
 def _pay(conn, b, now, amount, method):
@@ -265,7 +263,7 @@ def _right_amount(conn, b, now, amount, due):
     driver looks for coins: an amount told at the exit holds for 15 minutes. Anything else is refused."""
     if amount is None or abs(amount - due) < .005:
         return True
-    if b["quote_at"] is not None and now - b["quote_at"] <= EXIT_MIN * 60 and abs(amount - b["quote"]) < .005:
+    if b["quote_at"] is not None and now - b["quote_at"] <= QUOTE_MIN * 60 and abs(amount - b["quote"]) < .005:
         return True
     at = max(b["arrived_at"], now - 3 * 60)
     before = round((b["hold_cost"] or 0) + pricing.park_cost(booking_price(conn, b), b["arrived_at"], at) - (b["paid"] or 0), 2)
@@ -275,24 +273,6 @@ def _right_amount(conn, b, now, amount, due):
 def paid_by(conn, booking_id):
     r = conn.execute("SELECT method FROM payments WHERE booking_id=? ORDER BY id DESC LIMIT 1", (booking_id,)).fetchone()
     return r["method"] if r else None
-
-
-def pay_in_app(conn, now, user_id, amount=None):
-    """The driver pays from the app balance, before driving to the exit (or in front of the barrier)."""
-    b = conn.execute("SELECT * FROM bookings WHERE user_id=? AND status='parked'", (user_id,)).fetchone()
-    if not b:
-        raise ParkingError("not_parked")
-    due = bill(conn, b, now)["due"]
-    if due <= 0:
-        raise ParkingError("already_paid" if b["paid_at"] else "nothing_to_pay")
-    if not _right_amount(conn, b, now, amount, due):
-        raise ParkingError("amount_changed", due=due)
-    amount = due if amount is None else round(amount, 2)
-    if conn.execute("SELECT balance FROM users WHERE id=?", (user_id,)).fetchone()["balance"] < amount:
-        raise ParkingError("low_balance", due=due)
-    _pay(conn, b, now, amount, "balance")
-    conn.commit()
-    return {"paid": amount, "leave_by": now + EXIT_MIN * 60, "plate": b["plate"]}
 
 
 def _quote(conn, b, now, due):
@@ -326,8 +306,9 @@ def similar_inside(conn, plate, limit=3):
 
 def gate_exit(conn, now, plate, pay=None, amount=None, quote=False):
     """A car stands at the exit. The barrier opens only when nothing is left to pay (rules X1-X5).
+    This is the only place where parking is paid: the driver has no "pay" button, so nobody pays early and then stays.
 
-    pay: None       nobody confirmed anything yet: open if it is free or already paid, otherwise charge the app
+    pay: None       nobody confirmed anything yet: open if there is nothing to pay, otherwise charge the app
                     balance if there is enough money on it, otherwise stay closed and say how much is owed
          "balance"  the guard charges the driver's app balance
          "cash"     the guard confirms that the cash is in their hand
@@ -352,7 +333,7 @@ def gate_exit(conn, now, plate, pay=None, amount=None, quote=False):
                     why=["nothing_to_pay"])
     if quote:
         _quote(conn, b, now, bl["due"])
-        return {**wait, "reason": "ready" if bl["due"] <= 0 else "pay", "method": paid_by(conn, b["id"])}
+        return {**wait, "reason": "ready" if bl["due"] <= 0 else "pay", "quote": True, "method": paid_by(conn, b["id"])}
     charged = cash = False
     if bl["due"] > 0:
         method = pay or ("balance" if enough else None)
