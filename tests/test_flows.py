@@ -101,7 +101,21 @@ def test_a_random_day_breaks_no_rule(c, seed):  # noqa: F811
         assert abs(money() - start - topped) < .05, f"{what}: {money() - start - topped:+.2f} GEL from nowhere"
         mine = c.get(f"/api/state?user_id={uid}").get_json()
         assert not {"lanes", "parked_list", "events", "calls", "cases"} & set(mine) and all("plate" not in x for x in mine["spots"]), what
-    assert opened                                                      # the day was not empty
+    # whatever happened during the day, no car is stuck: each one can pay and leave, and the barrier opens only then
+    c.post("/api/guard/register", json={"plate": "EE-555-EE", "name": "სტუმარი"})         # on some days the yard is empty by the evening
+    inside = [p["plate"] for p in c.get("/api/state?role=guard").get_json()["parked_list"]]
+    assert inside, f"seed {seed}: nobody left to check"
+    for plate in inside:
+        what = f"seed {seed}, evening, {plate}"
+        if plate.startswith("?"):                                      # a car nobody could name: the guard closes the record
+            assert c.post("/api/guard/gone", json={"plate": plate}).get_json()["ok"], what
+        else:
+            g = c.post("/api/gate/exit", json={"plate": plate, "pay": "cash"}).get_json()["result"]
+            assert g["open"] and g["due"] == 0 and (g["free"] or g["method"] == "free" or g["total"] == g["paid"]), f"{what}: {g}"
+            opened += 1
+        rules_hold(what)
+    assert opened and not c.get("/api/state?role=guard").get_json()["parked_list"], f"seed {seed}"
+    assert abs(money() - start - topped) < .05, f"seed {seed}: {money() - start - topped:+.2f} GEL from nowhere"
 
 
 def test_a_car_that_left_unseen_frees_its_spot_and_opens_nothing(c):  # noqa: F811

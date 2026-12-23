@@ -523,7 +523,7 @@ function driverView() {
     return ['spot' + s.id, `<div class="card">${head}${why}
       <p class="h3 mt16 tight">${t('arrive_in')}</p><div class="opts mt8" data-k="opts">${opts}</div>
       ${total}${go}
-      <p class="mut center mt8 fine" data-k="rate">${gratis ? t('expires_60') : t('price_line', { p: money(S.hold_rate * holdMult(S.held_before)) }) + (S.held_before >= 1 ? ' ' + t('held_again', { m: Math.round(S.held_before) }) : '')}</p></div>`];
+      <p class="mut center mt8 fine" data-k="rate">${gratis ? t('expires_60') : t('price_line', { p: money(S.hold_rate * holdMult(S.held_before)) }) + (S.held_before > 2 ? ' ' + t('held_again', { m: Math.round(S.held_before) }) : '')}</p></div>`];
   }
   const z = zoneStats(), order = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
   const zones = order.filter(k => z[k]).map(k => `<button type="button" class="zchip ${z[k].free ? '' : 'off'}" data-zone="${k}">${t('z_' + k)}<b>${z[k].free}</b></button>`).join('');

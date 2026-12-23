@@ -49,7 +49,7 @@
 - ადმინი → „მართვა“ → „მძღოლები და სტუმრები“: ახალი მძღოლი (20 ₾ პირობითი ბალანსით), მძღოლის კიდევ ერთი მანქანა, მოწვეული VIP სტუმარი (დღე და საათი; ადგილი უფასოა და სხვას არ გადაეცემა). „დემოსთვის მომზადება“ და „ჩვეულებრივი დღე“ ამ დამატებულებს შლის.
 - მძღოლი დაცვას ღილაკით ან ტექსტით იძახებს („შლაგბაუმი არ იღება“); დაცვის ეკრანზე ბარათი ჩნდება და „მოგვარდა“-ზე დაჭერამდე რჩება.
 
-სრული აღწერა: [docs/idea.html](docs/idea.html). რეალური ეზოს რუკა (40 ადგილი, 7 ზონა): [docs/map.html](docs/map.html). დაცვის სცენარი: [docs/defense.md](docs/defense.md). AI-ის ახსნა: [docs/ai-explained.md](docs/ai-explained.md). აუდიტი დავალების მოთხოვნებთან: [docs/audit.md](docs/audit.md).
+სრული აღწერა: [docs/idea.html](docs/idea.html). რეალური ეზოს რუკა (40 ადგილი, 7 ზონა): [docs/map.html](docs/map.html). დაცვის სცენარი: [docs/defense.md](docs/defense.md). AI-ის ახსნა: [docs/ai-explained.md](docs/ai-explained.md). აუდიტი დავალების მოთხოვნებთან: [docs/audit.md](docs/audit.md). ყველა სცენარი და მისი შედეგი: [docs/flows.md](docs/flows.md). პრეზენტაციის ტექსტი: [docs/presentation.md](docs/presentation.md).
 
 ## გაშვება
 
