@@ -2,6 +2,9 @@
 import json
 import os
 import re
+import socket
+import ssl
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -10,6 +13,7 @@ from flask import Flask, jsonify, request, send_from_directory
 
 import db
 import disputes
+import make_cert
 import parking
 import pricing
 import ml
@@ -379,9 +383,25 @@ def run(fn, *args):
             return jsonify({"ok": False, "error": e.code, **e.data}), 400
 
 
+PHONE_PORT = 5443
+phone = {"ip": None}          # the laptop's address for the phones, kept current by watch_network
+
+
 @app.get("/")
 def index():
     return send_from_directory(STATIC, "index.html")
+
+
+@app.get("/phone")
+def phone_page():
+    """QR codes for the phones; the addresses change by themselves with the Wi-Fi."""
+    return send_from_directory(STATIC, "phone.html")
+
+
+@app.get("/api/phone")
+def api_phone():
+    ip = phone["ip"]
+    return jsonify({"ip": ip, "url": f"https://{ip}:{PHONE_PORT}" if ip else None, "hotspot": ip == make_cert.HOTSPOT})
 
 
 @app.get("/gate")
@@ -724,6 +744,8 @@ def expected_cars(gate):
             exp[label] = 1.0 if r else 0.0
         else:
             hold = conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status='hold'", (plate,)).fetchone()
+            promise = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='promise'", (plate,)).fetchone()
+            hold = hold or (promise and parking.early_spot(conn, clock.now(), promise))       # came early, and a spot is to spare
             soft = conn.execute("SELECT 1 FROM bookings WHERE plate=? AND (status='promise' OR (status='released'"
                                 " AND released_at>=?))", (plate, clock.now() - 3 * 3600)).fetchone()
             exp[label] = 1.0 if hold else .6 if soft else 0.0
@@ -973,17 +995,60 @@ def https_server(host, port, cert, key):
 
     class Handler(WSGIRequestHandler):
         timeout = 60
-    server = make_server(host, port, app, threaded=True, ssl_context=(cert, key), request_handler=Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server = make_server(host, port, app, threaded=True, ssl_context=context, request_handler=Handler)
     server.socket.do_handshake_on_connect = False
     return server
 
 
+def follow_network(context, cert, key):
+    """One look at the network: the laptop has another address -> a certificate for it, used from the next
+    connection on without a restart, and only then the new address appears on the QR page."""
+    ip = make_cert.phone_ip()
+    if ip == phone["ip"]:
+        return False
+    if ip and make_cert.ensure(ip):
+        context.load_cert_chain(cert, key)
+    phone["ip"] = ip
+    print(f"Phones: https://{ip}:{PHONE_PORT}  (QR code: http://localhost:5000/phone)" if ip else "No Wi-Fi: phones cannot connect")
+    return True
+
+
+def watch_network(context, cert, key):
+    while True:
+        try:
+            follow_network(context, cert, key)
+        except Exception as e:                      # e.g. the network is just changing: look again in a moment
+            print("Network:", e)
+        time.sleep(3)
+
+
+def open_when_ready(url="http://localhost:5000/phone"):
+    """start.bat: show the QR page in the browser as soon as the server answers."""
+    import webbrowser
+    for _ in range(120):
+        if running():
+            return webbrowser.open(url)
+        time.sleep(.5)
+
+
+def running():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", 5000)) == 0
+
+
 if __name__ == "__main__":
-    # HTTPS on 5443 (phone camera over Wi-Fi) if backend/make_cert.py has made a certificate
-    certs = os.path.join(os.path.dirname(__file__), "..", "certs")
-    cert, key = os.path.join(certs, "cert.pem"), os.path.join(certs, "key.pem")
-    if os.path.exists(cert) and os.path.exists(key):
-        https = https_server("0.0.0.0", 5443, cert, key)
-        threading.Thread(target=https.serve_forever, daemon=True).start()
-        print("HTTPS on https://<this computer's IP>:5443")
+    if "--open" in sys.argv:
+        threading.Thread(target=open_when_ready, daemon=True).start()
+        if running():                               # started already: only show the page
+            time.sleep(2)
+            sys.exit()
+    # HTTPS on 5443: phones may use the camera only over HTTPS
+    make_cert.ensure(make_cert.phone_ip())
+    pem = [os.path.join(make_cert.OUT, name) for name in ("cert.pem", "key.pem")]
+    https = https_server("0.0.0.0", PHONE_PORT, *pem)
+    threading.Thread(target=https.serve_forever, daemon=True).start()
+    threading.Thread(target=watch_network, args=(https.ssl_context, *pem), daemon=True).start()
     app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)

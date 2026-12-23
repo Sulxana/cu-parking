@@ -32,6 +32,8 @@ RULES = [
     ("G6", ["booking_found", "plate_trusted", "not_inside"], "open_gate"),
     # a driver whose late booking was handed to a waiting promise still comes: let them in if a spot is free
     ("G7", ["was_released", "spot_available"], "booking_found"),
+    # a driver with a promise came early, and a free spot is left that no earlier promise needs
+    ("G8", ["has_promise", "spot_to_spare"], "booking_found"),
     # leaving: the barrier opens only when nothing is left to pay
     ("X1", ["free_of_charge_stay"], "nothing_to_pay"),
     ("X2", ["paid_in_full"], "nothing_to_pay"),
@@ -168,8 +170,9 @@ def decide_taken(car_identified, type_allowed, spot_available):
 
 
 def decide_gate(has_hold, registered_by_guard, inside, confidence=None, guard_confirmed=False,
-                was_released=False, spot_available=False):
-    """confidence: camera certainty 0..1, or None when security typed the plate."""
+                was_released=False, spot_available=False, promise_spot=False):
+    """promise_spot: the driver has a promise and there is a free spot to spare for it now.
+    confidence: camera certainty 0..1, or None when security typed the plate."""
     facts = set()
     if has_hold:
         facts.add("has_hold")
@@ -179,6 +182,8 @@ def decide_gate(has_hold, registered_by_guard, inside, confidence=None, guard_co
         facts.add("was_released")
     if spot_available:
         facts.add("spot_available")
+    if promise_spot:
+        facts |= {"has_promise", "spot_to_spare"}
     if not inside:
         facts.add("not_inside")
     if confidence is None:

@@ -32,6 +32,7 @@ import search
 
 MIN_BALANCE = 2.0          # GEL needed to book a paid spot, even when holding it is cheaper
 LEAD_MIN = 15              # a promise gets its spot this many minutes before the arrival time
+EARLY_MIN = 120            # a driver may come this much before the promised time and still use the promise
 CAMERA_THRESHOLD = 0.8
 
 
@@ -185,25 +186,29 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
     if released:
         user = conn.execute("SELECT * FROM users WHERE id=?", (released["user_id"],)).fetchone()
         re_spot = suggest_spot(conn, allowed_types(user) if user else ("regular",), special_first=True)
+    early = early_spot(conn, now, promise) if promise and not b and not inside else None
     ok, kb = knowledge.decide_gate(bool(b), False, bool(inside), confidence, confirmed,
-                                   was_released=bool(released), spot_available=bool(re_spot))
+                                   was_released=bool(released), spot_available=bool(re_spot), promise_spot=bool(early))
     proof = [r for _, r, _ in kb.why("open_gate")] if ok else kb.why_not("open_gate")
     if inside:
         return {"open": False, "reason": "already_inside", "spot": inside["spot_id"], "why": proof}
-    if promise and not b:
-        # the promise gets its spot 15 minutes before the arrival time; until then the gate waits
+    if early and ok:                      # rule G8: came early and a spot is to spare -> it is theirs from now on
+        give_spot(conn, now, promise, early)
+        b = conn.execute("SELECT * FROM bookings WHERE id=?", (promise["id"],)).fetchone()
+    elif promise and not b and not early:
+        # nothing to spare: the promise gets its spot 15 minutes before the arrival time; until then the gate waits
         log(conn, now, "gate_promise_wait", plate=plate)
         conn.commit()
         return {"open": False, "reason": "promise_wait", "plate": plate, "t": promise["eta_at"],
                 "assign_at": promise["eta_at"] - LEAD_MIN * 60, "risk": promise["risk"], "why": ["promise_wait"]}
-    if not b and not released:
+    if not b and not released and not early:
         log(conn, now, "gate_denied", plate=plate)
         conn.commit()
         return {"open": False, "reason": "no_booking", "plate": plate, "why": proof}
-    if not ok and (b or re_spot):  # a booking exists but the camera is not sure enough: ask security
+    if not ok and (b or re_spot or early):  # a booking exists but the camera is not sure enough: ask security
         log(conn, now, "camera_unsure", plate=plate, conf=round((confidence or 0) * 100))
         conn.commit()
-        return {"open": False, "reason": "confirm", "plate": plate, "spot": b["spot_id"] if b else re_spot,
+        return {"open": False, "reason": "confirm", "plate": plate, "spot": b["spot_id"] if b else re_spot or early,
                 "confidence": confidence, "why": proof}
     if not b:
         if not re_spot:
@@ -392,6 +397,36 @@ def rank_spots(conn, types, limit=3, special_first=True, fits=lambda s: True):
 def suggest_spot(conn, types=("regular",), special_first=True):
     ranked = rank_spots(conn, types, limit=1, special_first=special_first)
     return ranked[0]["spot"] if ranked else None
+
+
+def give_spot(conn, now, b, spot_id):
+    """The promise gets its spot: from now on it is a normal booking (hold) with the normal rules."""
+    spot = conn.execute("SELECT * FROM spots WHERE id=?", (spot_id,)).fetchone()
+    user = conn.execute("SELECT * FROM users WHERE id=?", (b["user_id"],)).fetchone()
+    free = bool(user and spot["type"] == "vip" and can_use(user, spot))
+    base = 0.0 if free else price_at(conn)(now) * pricing.hold_pct(load(conn))
+    conn.execute("UPDATE bookings SET status='hold', spot_id=?, created_at=?, converted_at=?, base_rate=?, free=? WHERE id=?",
+                 (spot_id, now, now, base, int(free), b["id"]))
+    log(conn, now, "promise_ready", plate=b["plate"], spot=spot_id, t=b["eta_at"])
+
+
+def early_spot(conn, now, promise):
+    """A driver with a promise is at the gate before the spot is assigned: the best free spot for them now, or None.
+    Every other promise for the same time or earlier first gets a free spot of its own set aside, so
+    coming early never takes the spot of somebody who was promised one before. More than EARLY_MIN before the
+    time it is another visit (today, with a promise for tomorrow): the promise is not used up."""
+    if promise["eta_at"] - now > EARLY_MIN * 60:
+        return None
+
+    def types(b):
+        user = conn.execute("SELECT * FROM users WHERE id=?", (b["user_id"],)).fetchone()
+        return allowed_types(user) if user else ("regular",)
+    kept = set()
+    for other in conn.execute("SELECT * FROM bookings WHERE status='promise' AND id!=? AND eta_at<=? ORDER BY eta_at, id",
+                              (promise["id"], promise["eta_at"])).fetchall():
+        kept |= {r["spot"] for r in rank_spots(conn, types(other), limit=1, fits=lambda s: s["id"] not in kept)}
+    mine = rank_spots(conn, types(promise), limit=1, fits=lambda s: s["id"] not in kept)
+    return mine[0]["spot"] if mine else None
 
 
 def guard_register(conn, now, plate, guest_name, spot_id=None):

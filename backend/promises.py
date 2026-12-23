@@ -353,17 +353,6 @@ def move(conn, now, models, user_id, T):
         raise
 
 
-def _convert(conn, now, b, spot_id):
-    """The promise gets its spot: from now on it is a normal booking (hold) with the normal rules."""
-    spot = conn.execute("SELECT * FROM spots WHERE id=?", (spot_id,)).fetchone()
-    user = _user(conn, b["user_id"])
-    free = bool(user and spot["type"] == "vip" and parking.can_use(user, spot))
-    base = 0.0 if free else parking.price_at(conn)(now) * pricing.hold_pct(parking.load(conn))
-    conn.execute("UPDATE bookings SET status='hold', spot_id=?, created_at=?, converted_at=?, base_rate=?, free=? WHERE id=?",
-                 (spot_id, now, now, base, int(free), b["id"]))
-    log(conn, now, "promise_ready", plate=b["plate"], spot=spot_id, t=b["eta_at"])
-
-
 def ask_late(conn, now):
     """Before a late driver's spot can go to a waiting promise, the driver is heard: "someone is waiting
     for your spot, are you still coming?". Only when the answer matters: a promise needs a spot within
@@ -419,7 +408,7 @@ def tick(conn, now, models):
         types = allowed_types(user) if user else ["regular"]
         spot = parking.suggest_spot(conn, types)              # A*: the best free one, the driver's own kind first
         if spot:
-            _convert(conn, now, b, spot)
+            parking.give_spot(conn, now, b, spot)
             changed = True
             continue
         cand = _release_candidate(conn, now, types)
@@ -432,7 +421,7 @@ def tick(conn, now, models):
                 conn.execute("UPDATE bookings SET status='released', released_at=?, left_at=?, hold_cost=? WHERE id=?",
                              (now, now, cost, h["id"]))
                 log(conn, now, "released", plate=h["plate"], spot=h["spot_id"], p=min(99, round(p * 100)), to=b["plate"])
-                _convert(conn, now, b, h["spot_id"])
+                parking.give_spot(conn, now, b, h["spot_id"])
                 changed = True
                 continue
         failed, kb = knowledge.decide_failure(now > b["eta_at"] + GRACE_MIN * 60, assigned=False)
