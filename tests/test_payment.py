@@ -160,6 +160,70 @@ def test_top_up_while_the_guard_only_looks_at_the_bill(c):
     assert post(c, "/api/gate/exit", plate="AA-001-AA", pay="balance")["result"]["open"]
 
 
+def short_of_money(c, amount=.05):
+    driver_in(c)
+    A.conn.execute("UPDATE users SET balance=? WHERE id=1", (amount,))
+
+
+def test_choosing_cash_only_tells_the_guard(c):
+    short_of_money(c)
+    assert post(c, "/api/cash", user_id=1)["ok"]
+    assert c.get("/api/state?role=driver&user_id=1").get_json()["my"]["cash_chosen"]
+    row, = [p for p in c.get("/api/state?role=guard").get_json()["parked_list"] if p["plate"] == "AA-001-AA"]
+    assert row["cash_chosen"]
+    r = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]                    # the camera sees the car: still shut
+    assert not r["open"] and r["cash_chosen"] and inside("AA-001-AA") and not payments("AA-001-AA")
+    r = post(c, "/api/gate/exit", plate="AA-001-AA", pay="cash", amount=r["due"])["result"]
+    assert r["open"] and payments("AA-001-AA") == [("cash", r["total"])] and balance() == pytest.approx(.05)
+
+
+def test_choosing_cash_at_the_barrier_reaches_the_guard_at_once(c):
+    short_of_money(c)
+    due = post(c, "/api/gate/exit", plate="AA-001-AA")["result"]["due"]
+    before = lanes(c)["exit"]
+    post(c, "/api/cash", user_id=1)
+    now = lanes(c)["exit"]
+    assert now["cash_chosen"] and not now["open"] and now["due"] == due and now["n"] > before["n"]
+    assert c.get("/api/state?role=driver&user_id=1").get_json()["my"]["at_exit"]
+
+
+def test_top_up_after_choosing_cash_pays_once_from_the_balance(c):
+    short_of_money(c)
+    post(c, "/api/cash", user_id=1)
+    post(c, "/api/gate/exit", plate="AA-001-AA")
+    r = post(c, "/api/topup", user_id=1, amount=20)["result"]["gate"]
+    assert r["open"] and payments("AA-001-AA") == [("balance", r["total"])]
+    assert post(c, "/api/gate/exit", plate="AA-001-AA", pay="cash")["result"]["reason"] == "already_left"
+
+
+def test_choosing_cash_can_be_taken_back(c):
+    short_of_money(c)
+    post(c, "/api/cash", user_id=1)
+    assert not post(c, "/api/cash", user_id=1, on=False)["result"]["cash_chosen"]
+    post(c, "/api/cash", user_id=1)
+    post(c, "/api/topup", user_id=1, amount=.01)
+    assert not c.get("/api/state?role=driver&user_id=1").get_json()["my"]["cash_chosen"]
+
+
+def test_cash_is_not_offered_when_the_balance_is_enough_or_nobody_is_parked(c):
+    assert post(c, "/api/cash", user_id=1)["error"] == "not_parked"
+    driver_in(c)
+    assert post(c, "/api/cash", user_id=1)["error"] == "balance_enough"
+
+
+def test_old_demo_database_gets_the_new_column_and_keeps_its_data(tmp_path, monkeypatch):
+    import db
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "old.db"))
+    conn = db.connect()
+    db.reset(conn, 1_800_000_000)
+    conn.execute("ALTER TABLE bookings DROP COLUMN cash_chosen")
+    conn.execute("UPDATE users SET balance=7.77 WHERE id=1")
+    conn.commit()
+    db.init(conn, 1_800_000_100)
+    assert conn.execute("SELECT balance FROM users WHERE id=1").fetchone()[0] == 7.77
+    assert conn.execute("SELECT SUM(cash_chosen) FROM bookings").fetchone()[0] == 0
+
+
 def test_the_second_press_charges_nothing(c):
     guest_in(c)
     post(c, "/api/gate/exit", plate=GUEST, pay="cash")

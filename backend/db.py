@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS bookings (
     reports INTEGER DEFAULT 0, moved_from TEXT, moved_at REAL,      -- "somebody stands on my spot" (disputes.py)
     paid REAL DEFAULT 0, paid_at REAL,       -- confirmed payments for parking (table payments has every one of them)
     quote REAL, quote_at REAL,               -- the amount last told to the driver at the exit, and when
+    cash_chosen INTEGER DEFAULT 0,           -- the balance is too small and the driver said "I will pay in cash"
     sim_leave REAL);          -- "live yard" simulation only: when this anonymous car really leaves (hidden from the models)
 CREATE TABLE IF NOT EXISTS cases (       -- a spot taken by a car nobody recognised: the guard looks for it
     booking_id INTEGER PRIMARY KEY, spot_id TEXT, since REAL, seen TEXT DEFAULT '');
@@ -125,3 +126,6 @@ def reset(conn, now, seed_live=True):
 def init(conn, now):
     if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         reset(conn, now)
+    if "cash_chosen" not in {r["name"] for r in conn.execute("PRAGMA table_info(bookings)")}:      # keep the demo data
+        conn.execute("ALTER TABLE bookings ADD COLUMN cash_chosen INTEGER DEFAULT 0")
+        conn.commit()

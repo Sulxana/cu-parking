@@ -341,7 +341,7 @@ def state(user_id, role="admin"):
             "cases": disputes.cases(conn),
             "parked_list": [{**{k: r[k] for k in ("plate", "spot_id", "arrived_at", "created_by", "guest_name")},
                              "name": names.get(r["user_id"]) or r["guest_name"], "app_user": r["user_id"] is not None,
-                             **{k: v for k, v in parking.bill(conn, r, now, price_at).items() if k in ("due", "minutes", "free", "paid")}}
+                             "cash_chosen": bool(r["cash_chosen"]), **{k: v for k, v in parking.bill(conn, r, now, price_at).items() if k in ("due", "minutes", "free", "paid")}}
                             for r in conn.execute("SELECT * FROM bookings WHERE status='parked' ORDER BY arrived_at DESC")],
             "lanes": {k: {**v, "age": round(time.time() - v["real"])} if v else {} for k, v in lanes.items()}, "moves": moves(names, d0), "cash": dict(conn.execute(
                 "SELECT COALESCE(SUM(amount), 0) AS sum, COUNT(*) AS n FROM payments WHERE method='cash' AND ts>=?", (d0,)).fetchone())}
@@ -791,6 +791,7 @@ def api_topup():
     def topup(conn, now):
         if not conn.execute("UPDATE users SET balance = balance + ? WHERE id=?", (amount, uid)).rowcount:
             raise parking.ParkingError("not_found")
+        conn.execute("UPDATE bookings SET cash_chosen=0 WHERE user_id=? AND status='parked'", (uid,))      # not in cash after all
         db.log(conn, now, "topup", user=uid, amount=amount)
         conn.commit()
         plate = conn.execute("SELECT plate FROM users WHERE id=?", (uid,)).fetchone()["plate"]
@@ -799,6 +800,20 @@ def api_topup():
         # the guard was only looking at the bill: show the new balance, the car may still be on its spot
         return {"gate": exit_gate(conn, now, plate, quote=bool(lanes["exit"].get("quote")), by="app")}
     return run(topup)
+
+
+@app.post("/api/cash")
+def api_cash():
+    """The driver's other choice when the balance is too small: "I will pay in cash" (on: false = changed their mind)."""
+    b = body()
+    uid, on = user_of(b), b.get("on", True) is not False
+
+    def choose(conn, now):
+        r = parking.choose_cash(conn, now, uid, on)
+        if lane_waits(r["plate"]):                      # already at the barrier: the guard sees it at once, same amount
+            at_gate("exit", {**lanes["exit"], "cash_chosen": on}, lanes["exit"]["by"])
+        return r
+    return run(choose)
 
 
 @app.post("/api/gate/exit")

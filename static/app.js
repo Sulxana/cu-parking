@@ -415,17 +415,20 @@ function promiseSheet() {
   }
   return ['psheet' + (pv.move ? 'm' : ''), `<div class="card">${head}<div class="mt12">${quick}</div>${custom}${res}</div>`];
 }
-/* the exit camera charges the balance by itself, so there is no "pay" button: the driver only hears in time
-   that the balance is too small, and how much is enough (with 1 GEL to spare, the meter is running) */
+/* the exit camera charges the balance by itself, so there is no "pay" button. Only when the balance is too small
+   the driver chooses: top up, or cash to the guard. The amount is already shown above */
+const missing = (my, me) => Math.max(0, ((my && my.status === 'parked' && my.bill) || {}).due - me.balance || 0);
 function payBox(my, me) {
-  const due = (my.bill || {}).due;
-  if (!(due > me.balance)) return '';
-  const n = Math.min(500, Math.ceil((due + 1 - me.balance) / 10) * 10);
-  return `<div class="mt12 askbox" data-k="paybox">${my.at_exit ? `<p class="h3" style="margin:0 0 8px">${t('pay_at_exit')}</p>` : ''}<p class="mut" style="margin:0 0 8px">${t('pay_low', { m: money(me.balance) })}</p><button type="button" class="btn acc full" data-act="topup" data-m="${n}">${t('pay_topup', { n })}</button></div>`;
+  if (!missing(my, me)) return '';
+  const top = cls => `<button type="button" class="btn ${cls} full" data-act="w-open">${t('w_open')}</button>`;
+  return `<div class="mt12 askbox stack" data-k="paybox">${my.cash_chosen
+    ? `<p class="h3" style="margin:0">✓ ${t('pay_cash_on')}</p>${top('ghost')}`
+    : `<div><p class="h3" style="margin:0">${t(my.at_exit ? 'pay_at_exit' : 'pay_how')}</p><p class="mut" style="margin:4px 0 0">${t('pay_low', { m: money(me.balance) })}</p></div>${top('acc')}
+      <button type="button" class="btn ghost full" data-act="cash">${t('pay_cash')}</button>`}</div>`;
 }
 /* tap the balance at the top: add money (simulated, and it says so) */
 function walletCard(me) {
-  return ['wallet', `<div class="card"><div class="between" style="align-items:flex-start"><div><p class="eyebrow">${t('balance')}</p><p class="hero" data-k="bal">${money(me.balance)}</p></div><button type="button" class="ib-x" data-act="w-close" aria-label="✕"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button></div>
+  return ['wallet', `<div class="card"><div class="between" style="align-items:flex-start"><div><p class="eyebrow">${t('balance')}</p><p class="hero" data-k="bal">${money(me.balance)}</p>${missing(S.my, me) ? `<p class="mut" style="margin:2px 0 0" data-k="miss">${t('w_miss', { m: money(missing(S.my, me)) })}</p>` : ''}</div><button type="button" class="ib-x" data-act="w-close" aria-label="✕"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button></div>
     <p class="h3 mt16 tight">${t('w_how')}</p>
     <div class="opts four mt12">${[5, 10, 20, 50].map(n => `<button type="button" class="opt" data-act="topup" data-m="${n}">+${n} ₾</button>`).join('')}</div>
     <p class="mut center mt12 fine">${t('w_demo')}</p></div>`];
@@ -493,7 +496,7 @@ function driverView() {
       ${moved ? `<div class="banner ok mt8">${t('taken_new', { s: my.spot_id })}</div>` : ''}
       <div class="between mt8"><p class="hero" data-k="min">${dur(my.live_minutes)}</p><p class="hero" data-k="cost">${my.free ? t('pm_free') : money(my.bill ? my.bill.due + (my.bill.paid || 0) : my.live_cost + (my.hold_cost || 0))}</p></div>
       ${payBox(my, me)}${taken}
-      <p class="mut mt12" data-k="rate">${my.free ? t('free_vip') : t('now_rate', { p: money(my.price_now) }) + ' · ' + t('exit_at_gate')}</p>
+      <p class="mut mt12" data-k="rate">${my.free ? t('free_vip') : t('now_rate', { p: money(my.price_now) }) + (missing(my, me) ? '' : ' · ' + t('exit_at_gate'))}</p>
       <div class="leave mt12"><p class="h3 tight">${t('leave_q')}</p>${lp ? `<span class="mut" data-k="leave">${lp.declared ? t('leave_said', { t: hm(lp.median) }) : t('leave_pred', { t: hm(lp.median) })}</span>` : ''}</div>
       <div class="opts four mt8">${[30, 60, 120, 180].map(m => `<button type="button" class="opt" data-act="leave" data-in="${m}">${m < 60 ? `${m} ${t('min')}` : `${m / 60} ${t('h')}`}</button>`).join('')}</div>
       ${askBox()}</div>`];
@@ -658,9 +661,9 @@ function laneCard(x) {
     + `<div class="lane-money">${money(x.due)}</div>`
     + sum(t('g_in_at'), hm(x.arrived_at)) + sum(t('g_stay'), durTxt(x.minutes)) + sum(t('spot'), esc(x.spot))
     + (x.hold_cost > 0 ? sum(t('hold_part') + ' + ' + t('park_part'), `${money(x.hold_cost)} + ${money(x.park_cost)}`) : '') + (x.paid > 0 ? sum(t('g_paid_before'), money(x.paid)) : '')
-    + `<div class="sum"><span>${t('g_status')}</span><span class="badge ${due ? 'bad' : 'ok'}">${due ? t('pm_due') : x.free ? t('pm_free') : t('g_paid')}</span></div>`
+    + `<div class="sum"><span>${t('g_status')}</span><span class="badge ${due ? 'bad' : 'ok'}">${due ? t(x.cash_chosen ? 'g_cash_chosen' : 'pm_due') : x.free ? t('pm_free') : t('g_paid')}</span></div>`
     + (x.changed ? `<div class="warnbox">${t('g_changed')}</div>` : '')
-    + (due && x.app_user && !x.can_balance ? `<div class="warnbox">${t('g_low', { m: money(x.balance) })}</div>` : '')
+    + (due && x.app_user && !x.can_balance && !x.cash_chosen ? `<div class="warnbox">${t('g_low', { m: money(x.balance) })}</div>` : '')
     + (!due ? `<button type="button" class="btn acc full" data-act="let-out" data-plate="${esc(x.plate)}">${t('g_open_now')}</button>`
       : `${x.can_balance ? `<button type="button" class="btn acc full" data-act="let-out" data-pay="balance" data-plate="${esc(x.plate)}" data-due="${x.due}">${t('g_from_app')}</button>` : ''}
         <button type="button" class="btn ${x.can_balance ? 'ghost' : 'acc'} full" data-act="let-out" data-pay="cash" data-plate="${esc(x.plate)}" data-due="${x.due}">${t('g_cash_ok', { m: money(x.due) })}</button>
@@ -671,7 +674,7 @@ function typedRows() {
   const q = plateKey($('g-plate') && $('g-plate').value);
   return q.length >= 2 ? S.parked_list.filter(p => plateKey(p.plate).includes(q)).slice(0, 3).map(insideRow).join('') : '';
 }
-const insideRow = p => `<button type="button" class="li row" data-check="${esc(p.plate)}"><span><span class="plate">${esc(p.plate)}</span><small>${esc(p.spot_id)} · ${p.name ? esc(p.name) + ' · ' : ''}${durTxt(p.minutes)}</small></span><span class="badge ${p.due > 0 ? '' : 'ok'}">${p.free ? t('pm_free') : p.due > 0 ? money(p.due) : t('g_paid')}</span></button>`;
+const insideRow = p => `<button type="button" class="li row" data-check="${esc(p.plate)}"><span><span class="plate">${esc(p.plate)}</span><small>${esc(p.spot_id)} · ${p.name ? esc(p.name) + ' · ' : ''}${durTxt(p.minutes)}${p.cash_chosen ? ' · ' + t('g_cash_chosen') : ''}</small></span><span class="badge ${p.due > 0 ? '' : 'ok'}">${p.free ? t('pm_free') : p.due > 0 ? money(p.due) : t('g_paid')}</span></button>`;
 function guardView() {
   const cards = Object.values(S.lanes).filter(x => x.n && x.reason !== 'cleared' && !(x.open && x.age > 90)).sort((p, q) => q.n - p.n).filter((x, i) => !i || !x.open).map(laneCard).join('');     // a finished car moves to the list below
   const st = camState.status || {}, seen = camState.seen;
@@ -1026,6 +1029,7 @@ $('panel').addEventListener('click', async e => {
   if (b.dataset.pin) { haptic(); pv.pick = 'i' + b.dataset.pin; quotePromise({ in: +b.dataset.pin }); return; }
   if (b.dataset.ptmr) { haptic(); pv.pick = 't' + b.dataset.ptmr; quotePromise({ hhmm: b.dataset.ptmr, day: 1 }); return; }
   if (b.dataset.act === 'promise' || b.dataset.act === 'p-move') { haptic(); pv = { move: b.dataset.act === 'p-move' }; sel = null; best = null; drawRoute(); syncSpots(); render(true); return; }
+  if (b.dataset.act === 'w-open') { wallet = true; render(true); return; }
   if (b.dataset.act === 'w-close') { wallet = false; render(true); return; }
   if (b.dataset.act === 'p-close') { pv = null; render(true); drawRoute(); return; }
   if (b.dataset.act === 'p-custom') {
@@ -1079,6 +1083,7 @@ $('panel').addEventListener('click', async e => {
     const j = await api('/api/topup', { user_id: userId, amount: +b.dataset.m || 10 });
     if (j.ok) { wallet = false; toast(j.result.gate && j.result.gate.open ? t('pay_opened') : t('topped', { n: +b.dataset.m || 10 })); if (chat && chat.reply === 'e_low_balance') chat = null; if (pv && pv.low) { pv.low = false; await quotePromise({ t: pv.q.t }); } }
   }
+  else if (a === 'cash') await api('/api/cash', { user_id: userId });
   else if (a === 'dyn') { await api('/api/admin/dynamic', { on: !S.dynamic }); }
   else if (a === 'live') { await api('/api/admin/live', { on: !S.live }); }
   else if (a === 'sim-run') { await api('/api/admin/sim'); await loadSim(); }

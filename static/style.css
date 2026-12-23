@@ -362,6 +362,7 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .psteps li:first-child::after{left:0;margin:0}.psteps li:last-child::after{left:auto;right:0}
 .psteps li.done::after{background:var(--ok);border-color:var(--ok)}
 .askbox{background:color-mix(in srgb,var(--amber) 16%,transparent);border-radius:18px;padding:14px}
+.askbox .btn.ghost{background:var(--card)}
 .warnbox{background:color-mix(in srgb,var(--amber) 18%,transparent);border-radius:14px;padding:10px 12px;font-size:14px;font-weight:600;color:var(--ink)}
 .fullnote{background:color-mix(in srgb,var(--bad) 10%,transparent);color:var(--bad);border-radius:14px;padding:10px 12px;font-weight:700;text-align:center}
 .chip.warn{background:color-mix(in srgb,var(--amber) 22%,transparent);color:color-mix(in srgb,var(--amber) 55%,var(--ink))}

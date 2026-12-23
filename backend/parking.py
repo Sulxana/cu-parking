@@ -275,6 +275,19 @@ def paid_by(conn, booking_id):
     return r["method"] if r else None
 
 
+def choose_cash(conn, now, user_id, on):
+    """The balance is too small and the driver says "I will pay in cash". It is only an announcement for the guard:
+    nothing is paid and nothing opens until the guard confirms the money at the barrier. on=False: changed their mind."""
+    b = conn.execute("SELECT * FROM bookings WHERE user_id=? AND status='parked'", (user_id,)).fetchone()
+    if not b:
+        raise ParkingError("not_parked")
+    if on and bill(conn, b, now)["due"] <= conn.execute("SELECT balance FROM users WHERE id=?", (user_id,)).fetchone()["balance"]:
+        raise ParkingError("balance_enough")
+    conn.execute("UPDATE bookings SET cash_chosen=? WHERE id=?", (int(on), b["id"]))
+    conn.commit()
+    return {"plate": b["plate"], "cash_chosen": bool(on)}
+
+
 def _quote(conn, b, now, due):
     """Remember the amount the driver was told."""
     conn.execute("UPDATE bookings SET quote=?, quote_at=? WHERE id=?", (due, now, b["id"]))
@@ -283,7 +296,8 @@ def _quote(conn, b, now, due):
 
 def _receipt(b, bl, **more):
     return {"plate": b["plate"], "spot": b["spot_id"], "arrived_at": b["arrived_at"], "guest": b["guest_name"] or None,
-            "by_guard": b["created_by"] == "guard", "app_user": b["user_id"] is not None, **bl, **more}
+            "by_guard": b["created_by"] == "guard", "app_user": b["user_id"] is not None,
+            "cash_chosen": bool(b["cash_chosen"]), **bl, **more}
 
 
 def similar_inside(conn, plate, limit=3):

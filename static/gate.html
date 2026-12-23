@@ -114,7 +114,7 @@ const $ = id => document.getElementById(id);
 const store = { get(k, d) { try { return localStorage.getItem(k) ?? d } catch (e) { return d } }, set(k, v) { try { localStorage.setItem(k, v) } catch (e) {} } };
 const lang = store.get('cu-lang', 'ka');
 const T = {
-  ka: { title: 'შლაგბაუმის კამერა', enter: 'შესვლა', exit: 'გასვლა', start: 'კამერის ჩართვა', due: 'გადასახდელია {m}', dueApp: 'შეავსე ბალანსი აპში ან გადაუხადე დაცვას ნაღდით', dueCash: 'გადაუხადე დაცვას ნაღდით', paidOk: 'გადახდილია {m}', free: 'უფასო', left: 'უკვე გავიდა', byGuard: 'დაცვამ შეგიშვა', guardOpens: 'გადასახდელი არაფერია, დაცვა აღებს',
+  ka: { title: 'შლაგბაუმის კამერა', enter: 'შესვლა', exit: 'გასვლა', start: 'კამერის ჩართვა', due: 'გადასახდელია {m}', dueApp: 'შეავსე ბალანსი ან გადაიხადე ქეშით', dueChosen: 'ქეშით იხდის, დაცვა ადასტურებს', dueCash: 'გადაუხადე დაცვას ნაღდით', paidOk: 'გადახდილია {m}', free: 'უფასო', left: 'უკვე გავიდა', byGuard: 'დაცვამ შეგიშვა', guardOpens: 'გადასახდელი არაფერია, დაცვა აღებს',
     tune: 'კამერის მორგება ამ ოთახზე', tuneT: 'მორგება · 1 წუთი', tuneS: 'დააჭირე და 5 წამი ნელა ატრიალე მანქანა კამერის წინ.', c_none: 'ცარიელი ზოლი', c_car1: 'ლურჯი სატვირთო', c_car2: 'წითელი მანქანა', c_car3: 'ყვითელი სატვირთო', taking: 'ვიღებ… {i}/12', learning: 'ვსწავლობ…', learned: 'ისწავლა. შემოწმება: {r}% სწორია', fine: 'კამერა ამ ოთახს ისედაც კარგად ცნობს: {r}% სწორია', more: 'დარჩა: {n}', forget: 'დავიწყება', done: 'მზადაა', first: 'ჯერ კამერა ჩართე',
     hint: 'დადგი ტელეფონი სადგამზე და მიმართე ზოლისკენ, სადაც მანქანა ჩერდება.',
     https: 'კამერა მხოლოდ HTTPS-ით მუშაობს. ლეპტოპზე გახსენი მენიუ → „ტელეფონის მიერთება · QR“ და კოდი დაასკანერე', live: 'ცოცხლად', waiting: 'მანქანას ველოდები…', waitSub: 'კამერა ყოველ წამს ამოწმებს ზოლს',
@@ -122,7 +122,7 @@ const T = {
     nobook: 'ჯავშანი არ არის', nobookSub: 'შლაგბაუმი დაკეტილია · ჯერ დაჯავშნე აპში', inside: 'უკვე შიგნითაა', wait: 'ცოტა დაიცადე', gone: 'თავისუფალი ადგილი არ არის', notin: 'ეს მანქანა შიგნით არ არის', unsure: 'კამერა ეჭვობს · {c}%', unsureSub: 'დაცვამ უნდა დაადასტუროს',
     confirm: 'დაცვამ დაადასტურა — გაღება', loading: 'მოდელი იტვირთება…', nomodel: 'კამერის მოდელი არ არის', empty: 'ცარიელი ზოლი', model: 'CNN · სიზუსტე {a}%', back: 'აპში დაბრუნება', err: 'სერვერთან კავშირი არ არის',
     early: '{m} წთ-ით ადრე', late: '{m} წთ-ით გვიან', ontime: 'დროზე', fused: 'კამერა {r}% → მოლოდინთან ერთად {c}%' },
-  en: { title: 'Barrier camera', enter: 'Entry', exit: 'Exit', start: 'Turn camera on', due: 'To pay: {m}', dueApp: 'Top up in the app, or pay security in cash', dueCash: 'Pay security in cash', paidOk: 'Paid {m}', free: 'Free', left: 'Already left', byGuard: 'Let in by security', guardOpens: 'Nothing to pay. Security is opening',
+  en: { title: 'Barrier camera', enter: 'Entry', exit: 'Exit', start: 'Turn camera on', due: 'To pay: {m}', dueApp: 'Top up the balance or pay in cash', dueChosen: 'Pays in cash, security confirms', dueCash: 'Pay security in cash', paidOk: 'Paid {m}', free: 'Free', left: 'Already left', byGuard: 'Let in by security', guardOpens: 'Nothing to pay. Security is opening',
     tune: 'Tune the camera to this room', tuneT: 'Tuning · 1 minute', tuneS: 'Press, then turn the car slowly in front of the camera for 5 seconds.', c_none: 'Empty lane', c_car1: 'Blue truck', c_car2: 'Red car', c_car3: 'Yellow truck', taking: 'Taking… {i}/12', learning: 'Learning…', learned: 'Learned. Check: {r}% right', fine: 'The camera already works well in this room: {r}% right', more: 'Left: {n}', forget: 'Forget', done: 'Done', first: 'Turn the camera on first',
     hint: 'Put the phone on a stand and point it at the lane where cars stop.',
     https: 'The camera needs HTTPS. On the laptop open the menu → “Connect a phone · QR” and scan the code', live: 'Live', waiting: 'Waiting for a car…', waitSub: 'The camera checks the lane every second',
@@ -209,7 +209,7 @@ function show(g, driver) {
   const cmp = g.diff == null ? '' : ' · ' + (g.diff < -2 ? t('early', { m: -g.diff }) : g.diff > 2 ? t('late', { m: g.diff }) : t('ontime'));
   if (g.open && g.kind === 'enter') { barrier(true); chime(true); status('ok', driver ? t('welcome', { n: driver }) : t('welcomeG'), `${plate} · ${t('spot', { s: g.spot })}${cmp}${g.by_guard ? ' · ' + t('byGuard') : ''}`, why); }
   else if (g.open) { barrier(true); chime(true); status('ok', driver ? t('bye', { n: driver }) : t('byeG'), `${plate} · ${g.method === 'free' || !g.total ? t('free') : t('paidOk', { m: money(g.total) })}`, why); }
-  else if (g.reason === 'pay') { barrier(false); chime(false); status('ask', t('due', { m: money(g.due) }), `${plate} · ${t(g.app_user ? 'dueApp' : 'dueCash')}`); }
+  else if (g.reason === 'pay') { barrier(false); chime(false); status('ask', t('due', { m: money(g.due) }), `${plate} · ${t(g.cash_chosen ? 'dueChosen' : g.app_user ? 'dueApp' : 'dueCash')}`); }
   else if (g.reason === 'ready') { barrier(false); status('ask', t('guardOpens'), plate); }
   else if (g.reason === 'confirm') {
     chime(false); pending = g;
