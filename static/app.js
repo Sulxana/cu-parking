@@ -17,6 +17,7 @@ let userId = +tabStore.get('cu-user', '1');
 tabStore.set('cu-role', role); tabStore.set('cu-user', userId);      // fix them for this tab
 let seenReceipt = +store.get('cu-receipt', '0');
 let S = null, sel = null, eta = null, guestOpen = false, busy = false, laneSeen = 0;
+let wallet = false; // the balance card is open
 let pv = null;     // promise sheet: { move, q: quote, loading, err, custom, tmr }
 let best = null;   // ranked best spots from the Search module (A*)
 let chat = null;   // last NLP answer
@@ -74,7 +75,7 @@ const cam = { cx: 75, cy: 200, w: WORLD.w };
 let vw = 1, vh = 1, anim = null, spotEls = {};
 
 const topInset = () => (role === 'driver' && isPhone()) ? 64 : 0;                       // floating header over the map
-const bottomInset = () => (role === 'driver' && isPhone()) ? ($('panel').offsetHeight || 0) : 0; // bottom sheet over the map
+const bottomInset = () => sheetOn() ? Math.max(0, $('panel').offsetHeight - (folded ? foldRange() : 0)) : 0;   // bottom sheet over the map: where it comes to rest
 const camH = (w = cam.w) => w * vh / vw;
 const maxW = () => Math.max(WORLD.w, (WORLD.h + 60) * vw / (vh - topInset() - bottomInset() || vh)) * 1.02;
 
@@ -119,6 +120,12 @@ function focusSpot(id, zoom = true) {
   const w = zoom ? Math.min(cam.w, Math.max(150, vw / 2.4)) : cam.w, h = camH(w);
   const visMid = (topInset() + (vh - topInset() - bottomInset()) / 2) / vh;  // centre of the visible strip
   flyTo({ cx: c[0], cy: c[1] - (visMid - .5) * h, w });
+}
+/* the free part of the map changed: glide to the nearest allowed view, unless the map is already on its way */
+function calmCam() {
+  if (anim || firstLoad) { if (!anim) { clampCam(); applyCam(); } return; }
+  const to = clampCam({ ...cam });
+  if (Math.abs(to.cx - cam.cx) + Math.abs(to.cy - cam.cy) + Math.abs(to.w - cam.w) > .5) flyTo({}, 320);
 }
 function fitAll() { flyTo({ w: maxW(), cy: WORLD.y + WORLD.h / 2 }); }
 
@@ -418,8 +425,16 @@ function payBox(my, me) {
     : `<button type="button" class="btn ${my.at_exit ? 'acc' : 'pri'} full" data-act="pay" data-due="${bl.due}">${t('pay_btn', { m: money(bl.due) })}</button>`}`;
   return `<div class="mt12 ${my.at_exit ? 'askbox' : ''}" data-k="paybox">${inner}</div>`;
 }
+/* tap the balance at the top: add money (simulated, and it says so) */
+function walletCard(me) {
+  return ['wallet', `<div class="card"><div class="between" style="align-items:flex-start"><div><p class="eyebrow">${t('balance')}</p><p class="hero" data-k="bal">${money(me.balance)}</p></div><button type="button" class="ib-x" data-act="w-close" aria-label="✕"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button></div>
+    <p class="h3 mt16 tight">${t('w_how')}</p>
+    <div class="opts four mt12">${[5, 10, 20, 50].map(n => `<button type="button" class="opt" data-act="topup" data-m="${n}">+${n} ₾</button>`).join('')}</div>
+    <p class="mut center mt12 fine">${t('w_demo')}</p></div>`];
+}
 function driverView() {
   const my = S.my, me = S.users.find(u => u.id === userId) || S.users[0];
+  if (wallet) return walletCard(me);
   if (pv) return promiseSheet();
   if (my && ['done', 'cancelled', 'expired'].includes(my.status) && my.id > seenReceipt && !(my.status === 'cancelled' && !my.hold_cost)) {
     const sub = my.status === 'cancelled' ? t(my.kind === 'promise' && !my.converted_at ? 'end_p_cancelled' : 'end_cancelled') : my.status === 'expired' ? t('end_expired') : my.spot_id;
@@ -799,7 +814,7 @@ function render(force) {
   $('clock').innerHTML = `${hm(S.now)}${S.speed !== 1 ? `<small>×${S.speed}</small>` : ''}`;
   syncSpots(); drawSoon(); drawRoute();
   const panel = $('panel'), who = S.users.find(u => u.id === userId);
-  $('roleChip').innerHTML = role === 'driver' ? `<b>${esc(who ? who.name : '')}</b> · ${who && who.balance != null ? money(who.balance) : ''}` : t('role_' + role);
+  $('roleChip').innerHTML = role === 'driver' ? `<b>${esc(who ? who.name : '')}</b>${who && who.balance != null ? `<span>${money(who.balance)}</span><i aria-hidden="true">+</i>` : ''}` : t('role_' + role);
   if (role === 'driver') {
     const [key0, inner] = driverView(), key = userId + key0, html = `<div class="sheet">${inner}</div>`;
     if (key === lastKey && html === lastHtml) return;
@@ -828,6 +843,7 @@ function applyChrome() {
   document.querySelectorAll('[data-i18n]').forEach(e => e.textContent = t(e.dataset.i18n));
   document.body.classList.toggle('t-ai', role === 'admin' && adminTab === 'ai');
   $('menuBtn').setAttribute('aria-label', t('settings'));
+  $('roleChip').disabled = role !== 'driver'; $('roleChip').title = role === 'driver' ? t('w_open') : '';
   $('zIn').setAttribute('aria-label', t('zoom_in')); $('zOut').setAttribute('aria-label', t('zoom_out')); $('zFocus').setAttribute('aria-label', t('focus'));
   for (const b of document.querySelectorAll('#roleSeg button')) b.classList.toggle('on', b.dataset.role === role);
   for (const b of document.querySelectorAll('#langSeg button')) b.classList.toggle('on', b.dataset.lang === lang);
@@ -835,23 +851,97 @@ function applyChrome() {
   $('userRow').hidden = role !== 'driver';
   if (S) $('user').innerHTML = S.users.map(u => `<option value="${u.id}" ${u.id === userId ? 'selected' : ''}>${esc(u.name)} · ${esc(u.plate)}</option>`).join('');
   lastKey = ''; lastHtml = '';
+  if (!sheetOn()) settle();
   drawMap(); render(true);
   requestAnimationFrame(() => { const r = svg.getBoundingClientRect(); vw = r.width || 1; vh = r.height || 1; clampCam(); applyCam(); });
 }
 
-/* on a phone the sheet folds down to its first lines, so the whole map is free; a new screen opens it again */
-function fold(on) {
-  const p = $('panel'), big = on && p.querySelector('.hero,.title,.free-n'), row = big && (big.closest('.between') || big);      // the main line stays
-  if (row) document.documentElement.style.setProperty('--fold', Math.round(row.getBoundingClientRect().bottom - p.getBoundingClientRect().top + p.scrollTop + 14) + 'px');
-  document.body.classList.toggle('folded', on);
-  if (on) p.scrollTop = 0;
+/* on a phone the sheet folds down to its first lines, so the whole map is free; a new screen opens it again.
+   Only `transform` moves (sheet, handle and map buttons together), so it follows the finger without a new layout,
+   and the map is redrawn once, when the sheet has found its place. */
+const SHEET = [$('panel'), $('grab'), $('mapctl')];
+let folded = false, sheetH = 0, sheetY = 0, pull = null;                 // pull = { y0, seen, trail } while a finger holds the sheet
+const sheetOn = () => role === 'driver' && isPhone();
+function foldRange() {                                                   // how far down the sheet can go: the main line stays
+  const p = $('panel'), big = p.querySelector('.hero,.title,.free-n'), row = big && (big.closest('.between') || big);
+  const keep = row ? row.getBoundingClientRect().bottom - p.getBoundingClientRect().top + p.scrollTop + 9 : 96;
+  return Math.max(0, p.offsetHeight - keep - (parseFloat(getComputedStyle(p).paddingBottom) - 16 || 0));
+}
+const sheetNow = () => new DOMMatrixReadOnly(getComputedStyle($('panel')).transform).m42;      // also in the middle of a movement
+function moveSheet(y, ms = 0) {
+  sheetY = y;
+  for (const el of SHEET) { el.style.transition = ms ? `transform ${ms}ms cubic-bezier(.22,.9,.3,1)` : 'none'; el.style.transform = y ? `translate3d(0,${y}px,0)` : ''; }
+}
+/* go to the folded or open place from wherever the sheet is now; if the card changed its height, start at the height seen before */
+function settle(ms = 320) {
+  const p = $('panel'), h = p.offsetHeight;
+  if (!sheetOn()) { folded = false; pull = null; document.body.classList.remove('folded'); moveSheet(0); sheetH = 0; return; }
+  const seen = sheetH ? sheetH - sheetNow() : h;
+  if (h !== sheetH) document.documentElement.style.setProperty('--sheet-h', h + 'px');
+  sheetH = h;
+  if (pull) { moveSheet(h - seen); return; }
+  const to = folded ? foldRange() : 0;
+  moveSheet(h - seen);
+  if (Math.abs(h - seen - to) > .5) { p.getBoundingClientRect(); moveSheet(to, reduced ? 0 : ms); }
+  calmCam();
+}
+function fold(on, ms) {
+  folded = on; pull = null;
+  document.body.classList.toggle('folded', on && sheetOn());
+  if (on && $('panel').scrollTop) $('panel').scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
   $('grab').setAttribute('aria-expanded', String(!on)); $('grab').setAttribute('aria-label', t(on ? 'sheet_open' : 'sheet_fold'));
+  settle(ms);
+}
+/* the finger: the sheet moves with it, a flick decides by its speed, a slow release by the nearer end */
+function pullStart(y) { const at = sheetNow(); moveSheet(at); pull = { y0: y, seen: at, max: foldRange(), trail: [[performance.now(), y]] }; }
+function pullMove(y) {
+  if (!pull) return;
+  const want = pull.seen + y - pull.y0, m = pull.max;
+  moveSheet(want < 0 ? Math.max(-40, want * .25) : want > m ? m + Math.min(30, (want - m) * .25) : want);
+  pull.trail.push([performance.now(), y]);
+  while (pull.trail.length > 2 && pull.trail.at(-1)[0] - pull.trail[0][0] > 90) pull.trail.shift();
+}
+function pullEnd() {
+  if (!pull) return;
+  const [t0, a] = pull.trail[0], [t1, b] = pull.trail.at(-1), rest = performance.now() - t1 > 80;
+  const v = rest || t1 === t0 ? 0 : (b - a) / (t1 - t0), m = pull.max;                                        // px per ms, down is plus
+  const on = Math.abs(v) > .3 ? v > 0 : sheetY > m / 2, left = Math.abs((on ? m : 0) - sheetY);
+  if (on !== folded) haptic();
+  fold(on, Math.round(Math.min(340, Math.max(170, Math.abs(v) > .3 ? left / Math.abs(v) * 1.6 : 280))));
 }
 { let y0 = null, moved = false;
-  $('grab').addEventListener('pointerdown', e => { y0 = e.clientY; moved = false; $('grab').setPointerCapture(e.pointerId); });
-  $('grab').addEventListener('pointermove', e => { if (y0 != null && Math.abs(e.clientY - y0) > 24) { moved = true; fold(e.clientY > y0); } });
-  $('grab').addEventListener('pointerup', () => { y0 = null; });
-  $('grab').addEventListener('click', () => { if (!moved) { haptic(); fold(!document.body.classList.contains('folded')); } moved = false; });
+  const grab = $('grab'), panel = $('panel');
+  grab.addEventListener('pointerdown', e => { if (!sheetOn()) return; y0 = e.clientY; moved = false; grab.setPointerCapture(e.pointerId); });
+  grab.addEventListener('pointermove', e => {
+    if (y0 == null) return;
+    if (!moved && Math.abs(e.clientY - y0) > 4) { moved = true; pullStart(e.clientY); }
+    if (moved) pullMove(e.clientY);
+  });
+  const up = () => { y0 = null; pullEnd(); };
+  grab.addEventListener('pointerup', up); grab.addEventListener('pointercancel', up);
+  grab.addEventListener('click', () => { if (!moved) { haptic(); fold(!folded); } moved = false; });
+  /* the card itself can be pulled too: down when it is at its top, up when it is folded; otherwise it scrolls as usual */
+  let s = null;
+  panel.addEventListener('touchstart', e => {
+    s = sheetOn() && e.touches.length === 1 && !e.target.closest('input,select') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, own: null } : null;
+    if (!s && pull) pullEnd();
+  }, { passive: true });
+  panel.addEventListener('touchmove', e => {
+    if (!s || s.own === false) return;
+    const { clientX: x, clientY: y } = e.touches[0], dx = x - s.x, dy = y - s.y;
+    if (s.own === null) {
+      if (!dx && !dy) return;
+      s.own = Math.abs(dy) > Math.abs(dx) && (folded || (dy > 0 && panel.scrollTop <= 0));
+      if (!s.own) return;
+      pullStart(y);
+    }
+    if (e.cancelable) e.preventDefault();
+    pullMove(y);
+  }, { passive: false });
+  const end = () => { if (s && s.own) pullEnd(); s = null; };
+  panel.addEventListener('touchend', end); panel.addEventListener('touchcancel', end);
+  /* the keyboard reaches a button below the screen: open the sheet */
+  panel.addEventListener('focusin', e => { if (folded && !pull && e.target.getBoundingClientRect().bottom > innerHeight) fold(false); });
 }
 
 let firstLoad = true, asked = 0, shown = 0, lost = 0;
@@ -871,7 +961,7 @@ async function refresh() {
     if (firstLoad) {
       firstLoad = false; applyChrome();
       const mine = S.spots.find(s => s.mine);
-      requestAnimationFrame(() => { orient(); cam.w = isPhone() ? WORLD.w : maxW(); cam.cy = ROT ? WORLD.y + WORLD.h / 2 : -1e9; cam.cx = WORLD.x + WORLD.w / 2; clampCam(); applyCam(); if (mine && role === 'driver') focusSpot(mine.id); });
+      requestAnimationFrame(() => { stopAnim(); orient(); cam.w = isPhone() ? WORLD.w : maxW(); cam.cy = ROT ? WORLD.y + WORLD.h / 2 : -1e9; cam.cx = WORLD.x + WORLD.w / 2; clampCam(); applyCam(); if (mine && role === 'driver') focusSpot(mine.id); });
       return;
     }
     render();
@@ -881,18 +971,20 @@ async function refresh() {
 }
 
 /* sheet height feeds the floating controls and the camera limits */
-new ResizeObserver(() => { document.documentElement.style.setProperty('--sheet-h', $('panel').offsetHeight + 'px'); clampCam(); applyCam(); }).observe($('panel'));
+new ResizeObserver(() => { if (sheetOn() ? $('panel').offsetHeight !== sheetH : sheetH) settle(260); }).observe($('panel'));
+addEventListener('resize', () => settle(0));
 
 /* menu */
 const openMenu = on => {
   $('menu').classList.toggle('on', on); $('scrim').classList.toggle('on', on);
   if (on) { $('menu').removeAttribute('inert'); setTimeout(() => $('menuClose').focus(), 50); } else { $('menu').setAttribute('inert', ''); $('menuBtn').focus(); }
 };
+$('roleChip').onclick = () => { if (role !== 'driver' || !S) return; haptic(); wallet = !wallet; render(true); if (folded) fold(false); };
 $('menuBtn').onclick = () => { haptic(); openMenu(true); };
 $('menuClose').onclick = $('scrim').onclick = () => openMenu(false);
 addEventListener('keydown', e => { if (e.key === 'Escape' && $('menu').classList.contains('on')) openMenu(false); });
 /* what one driver was doing never shows up on another driver's screen */
-const clean = () => { sel = eta = pv = best = chat = lowBal = null; takenOpen = askCancel = askReset = false; };
+const clean = () => { wallet = false; sel = eta = pv = best = chat = lowBal = null; takenOpen = askCancel = askReset = false; };
 $('roleSeg').onclick = async e => { const b = e.target.closest('button'); if (!b) return; haptic(); role = b.dataset.role; tabStore.set('cu-role', role); clean(); openMenu(false); if (role !== 'driver') await camStatus(); if (role === 'admin') await loadSim(); await refresh(); applyChrome(); };
 $('langSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; lang = b.dataset.lang; store.set('cu-lang', lang); applyChrome(); };
 $('themeSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; document.documentElement.dataset.theme = b.dataset.theme; store.set('cu-theme', b.dataset.theme); applyChrome(); };
@@ -936,6 +1028,7 @@ $('panel').addEventListener('click', async e => {
   if (b.dataset.pin) { haptic(); pv.pick = 'i' + b.dataset.pin; quotePromise({ in: +b.dataset.pin }); return; }
   if (b.dataset.ptmr) { haptic(); pv.pick = 't' + b.dataset.ptmr; quotePromise({ hhmm: b.dataset.ptmr, day: 1 }); return; }
   if (b.dataset.act === 'promise' || b.dataset.act === 'p-move') { haptic(); pv = { move: b.dataset.act === 'p-move' }; sel = null; best = null; drawRoute(); syncSpots(); render(true); return; }
+  if (b.dataset.act === 'w-close') { wallet = false; render(true); return; }
   if (b.dataset.act === 'p-close') { pv = null; render(true); drawRoute(); return; }
   if (b.dataset.act === 'p-custom') {
     const v = $('pT') && $('pT').value, tm = $('pTmr') && $('pTmr').checked;
@@ -986,8 +1079,8 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'camon') { await camOn(); return; }
   else if (a === 'scan-in' || a === 'scan-out') { await scan(a === 'scan-in' ? 'enter' : 'exit'); return; }
   else if (a === 'topup') {
-    const j = await api('/api/topup', { user_id: userId, amount: 10 });
-    if (j.ok) { toast(t('topped')); if (chat && chat.reply === 'e_low_balance') chat = null; if (pv && pv.low) { pv.low = false; await quotePromise({ t: pv.q.t }); } }
+    const j = await api('/api/topup', { user_id: userId, amount: +b.dataset.m || 10 });
+    if (j.ok) { wallet = false; toast(t('topped', { n: +b.dataset.m || 10 })); if (chat && chat.reply === 'e_low_balance') chat = null; if (pv && pv.low) { pv.low = false; await quotePromise({ t: pv.q.t }); } }
   }
   else if (a === 'dyn') { await api('/api/admin/dynamic', { on: !S.dynamic }); }
   else if (a === 'live') { await api('/api/admin/live', { on: !S.live }); }

@@ -36,14 +36,18 @@ body:not(.r-driver) .hdr{background:color-mix(in srgb,var(--bg) 80%,transparent)
 .pillbox{background:color-mix(in srgb,var(--card) 88%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:999px;box-shadow:var(--sh-1);height:44px;display:flex;align-items:center}
 .brand{gap:9px;padding:0 14px 0 6px;font-weight:700;letter-spacing:-.01em;font-size:15px;white-space:nowrap}
 .logo{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--acc);color:#fff;font-weight:800;font-size:16px}
-.role-chip{font-size:13px;font-weight:600;color:var(--mut);font-variant-numeric:tabular-nums}
-.role-chip b{color:var(--ink)}
-.role-chip::before{content:"·";margin-right:7px}
-@media(max-width:899px){.brand .name{display:none}.role-chip{font-size:15px}.role-chip::before{display:none}}
+.role-chip{font-size:13px;font-weight:600;color:var(--mut);font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:7px;min-width:0;height:42px;padding:0;border:0;background:none;cursor:pointer}
+.role-chip:disabled{cursor:default;opacity:1}
+.role-chip b{color:var(--ink);overflow:hidden;text-overflow:ellipsis}
+.role-chip span{color:var(--ink);font-weight:700;flex:none}
+.role-chip i{display:grid;place-items:center;flex:none;width:22px;height:22px;border-radius:50%;background:var(--acc);color:#fff;font-style:normal;font-weight:700;font-size:17px;line-height:1}
+.role-chip::before{content:"·"}
+@media(max-width:899px){.brand{min-width:0}body.r-driver .brand{padding:0 10px 0 14px}.brand .name,body.r-driver .logo{display:none}.hdr-r{flex:none}.role-chip{font-size:15px}.role-chip::before{display:none}}
 .hdr-r{display:flex;align-items:center;gap:8px}
 .clock{padding:0 14px;font-weight:700;font-variant-numeric:tabular-nums;gap:6px}
 .clock small{font-weight:700;color:var(--acc);font-size:12px}
 .ib{width:44px;justify-content:center;cursor:pointer;padding:0}
+@media(max-width:374px){.hdr{padding-left:8px;padding-right:8px;gap:6px}.hdr-r{gap:6px}.clock{padding:0 10px;gap:4px}body.r-driver .brand{padding:0 7px 0 12px}.role-chip{gap:5px}}
 
 /* ---------- layout ---------- */
 .app{padding-top:var(--hdr)}
@@ -56,21 +60,22 @@ body:not(.r-driver) .hdr{background:color-mix(in srgb,var(--bg) 80%,transparent)
 /* driver on phone: full-bleed map + bottom sheet */
 body.r-driver .app{padding-top:0}
 body.r-driver .mapwrap{position:fixed;inset:0}
-body.r-driver .panel{position:fixed;left:0;right:0;bottom:0;z-index:15;max-height:70dvh;overflow:auto;background:var(--card);border-radius:var(--r-lg) var(--r-lg) 0 0;box-shadow:0 -10px 40px rgba(14,16,19,.14);padding:26px 20px calc(16px + env(safe-area-inset-bottom));overscroll-behavior:contain}
+body.r-driver .panel{position:fixed;left:0;right:0;bottom:0;z-index:15;max-height:70dvh;overflow:auto;background:var(--card);border-radius:var(--r-lg) var(--r-lg) 0 0;box-shadow:0 -10px 40px rgba(14,16,19,.14),0 60vh 0 var(--card);will-change:transform;padding:26px 20px calc(16px + env(safe-area-inset-bottom));overscroll-behavior:contain}
 /* the handle: tap or drag it down, and only the first lines of the sheet stay over the map */
 .sheet-grab{display:none}
-body.r-driver .sheet-grab{display:block;position:fixed;left:0;right:0;bottom:calc(var(--sheet-h,240px) - 26px);z-index:16;width:100%;height:26px;border:0;border-radius:var(--r-lg) var(--r-lg) 0 0;background:var(--card);padding:0;cursor:grab;touch-action:none}
+body.r-driver .sheet-grab{display:block;position:fixed;left:0;right:0;bottom:calc(var(--sheet-h,240px) - 26px);z-index:16;width:100%;height:26px;border:0;border-radius:var(--r-lg) var(--r-lg) 0 0;background:var(--card);padding:0;cursor:grab;touch-action:none;will-change:transform}
+.sheet-grab::after{content:"";position:absolute;left:25%;right:25%;top:-14px;height:14px}      /* a bigger target for the thumb */
 .sheet-grab::before{content:"";position:absolute;left:50%;top:9px;width:40px;height:5px;margin-left:-20px;border-radius:3px;background:var(--m-line)}
-body.r-driver.folded .panel{max-height:calc(var(--fold,96px) + env(safe-area-inset-bottom));overflow:hidden}
+body.r-driver.folded .panel{overflow:hidden}
 /* security/admin on phone: tools first, map card below */
 body:not(.r-driver) .app{display:flex;flex-direction:column}
 body:not(.r-driver) .panel{order:-1}
 body:not(.r-driver) .mapwrap{height:56vh;margin:0 12px 12px;border-radius:var(--r-lg);border:1px solid var(--line)}
 
 /* floating map controls: right edge, thumb reach */
-.mapctl{position:absolute;right:12px;bottom:12px;display:grid;gap:8px;z-index:5;transition:bottom .3s var(--ease)}
-body.r-driver .mapctl{bottom:calc(var(--sheet-h,240px) + 12px)}
-.fab{width:46px;height:46px;border-radius:50%;border:1px solid var(--line);background:color-mix(in srgb,var(--card) 92%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--sh-2);display:grid;place-items:center;color:var(--ink);cursor:pointer;transition:transform .15s var(--ease)}
+.mapctl{position:absolute;right:12px;bottom:12px;display:grid;gap:8px;z-index:5}
+body.r-driver .mapctl{bottom:calc(var(--sheet-h,240px) + 12px);will-change:transform}
+.fab{width:46px;height:46px;border-radius:50%;border:1px solid var(--line);background:var(--card);box-shadow:var(--sh-2);display:grid;place-items:center;color:var(--ink);cursor:pointer;transition:transform .15s var(--ease)}
 .fab:active{transform:scale(.92)}
 
 @media(min-width:900px){
@@ -83,7 +88,7 @@ body.r-driver .mapctl{bottom:calc(var(--sheet-h,240px) + 12px)}
   body.r-driver .mapctl{bottom:16px}
   .panel,body.r-driver .panel,body:not(.r-driver) .panel{position:static;order:0;max-height:none;overflow:visible;background:none;box-shadow:none;border-radius:0;padding:0}
   body.r-driver .sheet-grab{display:none}
-  body.r-driver.folded .panel{max-height:none;overflow:visible}
+  body.r-driver.folded .panel{overflow:visible}
   body.r-driver .panel>.sheet{background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);padding:22px;box-shadow:var(--sh-2)}
   /* the phone sheet scrolls chip rows edge to edge; in the desktop card they wrap instead of being clipped */
   .chips,.zones{flex-wrap:wrap;overflow:visible;margin:0;padding:0}
