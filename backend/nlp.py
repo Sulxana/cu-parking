@@ -95,6 +95,21 @@ EXAMPLES = {
 NEGATION = re.compile(r"(?:^|[\s,.!?])(?:არ|არა|ნუ|გარდა|not|no|avoid|except|but|away)(?=$|[\s,.!?])")
 HOUR_WORDS = {"ერთ": 1, "ორ": 2, "სამ": 3, "ოთხ": 4, "ხუთ": 5, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 
+# numbers said in words: "სამ საათზე", "ათ წუთში", "ოთხის ნახევარზე" (half to four = 3:30)
+NUMBERS = {"პირველ": 1, "ერთ": 1, "ორ": 2, "სამ": 3, "ოთხ": 4, "ხუთ": 5, "ექვს": 6, "შვიდ": 7, "რვა": 8, "ცხრა": 9, "ათ": 10,
+           "თერთმეტ": 11, "თორმეტ": 12, "თხუთმეტ": 15, "ოც": 20, "ოცდახუთ": 25, "ოცდაათ": 30, "ორმოც": 40, "ორმოცდახუთ": 45}
+_WORD = "|".join(sorted(NUMBERS, key=len, reverse=True))
+_HALF = {k[:-1] + "ის" if k.endswith("ა") else k + "ის": v for k, v in NUMBERS.items() if v <= 12}
+
+
+def digits(low):
+    """The same sentence with its time words as digits, so one set of rules reads both ways of saying it."""
+    low = re.sub(rf"\b({'|'.join(_HALF)})\s+ნახევარ(ზე|ამდე)", lambda m: f"{(_HALF[m.group(1)] - 2) % 12 + 1}:30", low)
+    low = re.sub(rf"\b({_WORD})(ი?\s*(?:საათზე|საათამდე|წუთ|წთ)|ზე\b|ამდე\b|მდე\b)", lambda m: str(NUMBERS[m.group(1)]) + (
+        "-ზე" if m.group(2) in ("ზე", "ამდე", "მდე") else " " + m.group(2).removeprefix("ი").strip()), low)
+    return re.sub(r"\bat (one|two|three|four|five)\b", lambda m: f"at {HOUR_WORDS[m.group(1)]}", low)
+
+
 ZONES = {
     "A": ["ჩრდილო", "north"], "B": ["ბაქან", "pad", "platform"], "C": ["შშმ", "disabled", "accessible"],
     "D": ["ღობ", "fence"], "E": ["სამხრეთ", "south"], "F": ["ნაგებობ", "technical", "building"],
@@ -166,6 +181,11 @@ SCRIPT = {"11-ზე მოვალ": "book", "10 წუთით ვაგვ�
           "გააუქმე ჯავშანი": "cancel", "სად არის ჩემი ადგილი?": "status"}      # must survive every lesson
 
 
+def wants_spot(text):
+    """"I'm coming at 12, I need parking": more than "I am on my way", so it is an ordinary request."""
+    return bool(re.search(r"ადგილ|პარკ|დამიჯავშნ|parking|spot|place|space|book", text, re.I))
+
+
 def coming(text):
     """"I am on my way" from a driver with a booking: a fixed phrase (the classifier has read it as "cancel")."""
     return bool(COMING.search(text)) and not NOT_COMING.search(text)
@@ -224,7 +244,7 @@ class Parser:
     def slots(text, now_ts):
         """Rules for the details. eta = minutes from now until arrival; day = 1 tomorrow, 2 the day after;
         avoid_zone = a zone the driver said they do NOT want ("არ მინდა ღობესთან", "not near the fence")."""
-        low = text.lower()
+        low = digits(text.lower())
         out = {}
         now = datetime.fromtimestamp(now_ts)
         spot = re.search(r"\b([a-gA-G])\s?(\d{1,2})\b", text)
@@ -235,11 +255,12 @@ class Parser:
             out["day"] = day
         clock = re.search(r"\b(\d{1,2})[:.](\d{2})\b", low)
         mins = re.search(r"(\d{1,3})\s*(წთ|წუთ|min|minute)", low)
-        hours = (re.search(r"(\d{1,2}|ერთ|ორ|სამ|ოთხ|ხუთ)\s*საათში", low)
+        hours = (re.search(r"(\d{1,2}|ერთ|ორ|სამ|ოთხ|ხუთ)\s*საათ(?:ში|ს)\b", low)
                  or re.search(r"\b(\d{1,2}|one|two|three|four|five)\s+hours?\b", low))
-        at_hour = (re.search(r"\b(\d{1,2})\s*(?:-?\s*ზე|საათზე)", low)
+        at_hour = (re.search(r"\b(\d{1,2})\s*(?:-?\s*(?:ზე|მდე)|საათზე|საათამდე)", low)
                    or re.search(r"\bat\s+(\d{1,2})\s*(am|pm)?(?!\s*(?:min|hour|\d))", low)
                    or re.search(r"\b(\d{1,2})\s*(am|pm)\b", low))
+        morning = re.search(r"დილ|morning|\bam\b", low)
         rel = None                                          # relative: minutes from now
         if (clock and (int(clock.group(1)) > 23 or int(clock.group(2)) > 59)) or (
                 at_hour and not clock and not mins and int(at_hour.group(1)) > 23):
@@ -247,12 +268,14 @@ class Parser:
         elif clock or (at_hour and not mins):
             if clock:
                 h, m = int(clock.group(1)) % 24, int(clock.group(2))
+                if 1 <= h <= 7 and not clock.group(1).startswith("0") and not morning:      # "3:30" is 15:30, "03:30" is night
+                    h += 12
             else:
                 h, m = int(at_hour.group(1)) % 24, 0
                 ampm = at_hour.group(2) if at_hour.lastindex and at_hour.lastindex >= 2 else None
                 if ampm == "pm" and h < 12:
                     h += 12
-                elif ampm is None and 1 <= h <= 7:          # "2-ზე" means 14:00: the lot works 08-22
+                elif ampm is None and 1 <= h <= 7 and not morning:          # "2-ზე" means 14:00: the lot works 08-22
                     h += 12
             target = now.replace(hour=h, minute=m, second=0, microsecond=0) + timedelta(days=day)
             if not day and target < now - timedelta(minutes=5):

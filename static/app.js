@@ -286,16 +286,17 @@ function drawSoon() {
   }).join('');
   if (html !== lastSoon) { g.innerHTML = html; lastSoon = html; }
 }
-/* the A* route from the gate to the chosen best spot (before booking) or to my spot (after) */
+/* the A* routes to the chosen best spot (before booking) or to my spot (after): by car from the gate, and on
+   foot (dots) from the spot to the building, around the parked cars */
 let lastRoute = '';
 function drawRoute() {
   const g = $('route'); if (!g) return;
-  const r = (best && sel && best.find(b => b.spot === sel)) || (S && S.my && S.my.route && !pv ? { path: S.my.route } : null);
+  const r = (best && sel && best.find(b => b.spot === sel)) || (S && S.my && S.my.route && !pv ? { path: S.my.route, foot: S.my.foot } : null);
   if (!r || role !== 'driver') { if (lastRoute) { g.innerHTML = ''; lastRoute = ''; } return; }
-  const pts = r.path.map(p => p.join(',')).join(' '), end = r.path[r.path.length - 1];
-  if (pts === lastRoute) return;                       // called every second: redraw only when it changes
-  lastRoute = pts;
-  g.innerHTML = `<polyline class="route-bg" points="${pts}"/><polyline class="route" points="${pts}"/><circle class="route-end" cx="${end[0]}" cy="${end[1]}" r="4"/>`;
+  const line = q => (q || []).map(p => p.join(',')).join(' '), pts = line(r.path), foot = line(r.foot), end = r.path[r.path.length - 1];
+  if (pts + foot === lastRoute) return;                // called every second: redraw only when it changes
+  lastRoute = pts + foot;
+  g.innerHTML = `<polyline class="route-foot" points="${foot}"/><polyline class="route-bg" points="${pts}"/><polyline class="route" points="${pts}"/><circle class="route-end" cx="${end[0]}" cy="${end[1]}" r="4"/>`;
 }
 async function getBest() {
   haptic();
@@ -750,22 +751,30 @@ function simCard() {
     ${row(t('sim_rev'), c.revenue, p.revenue, null, money)}
     <p class="mut mt12">${keep != null ? t('sim_kept', { k: keep, n: num(p.promised) }) : ''}</p>${r.calibration ? `<details class="plain" id="aCal"><summary>${t('cal_title')}</summary><div>${calibration(r.calibration)}</div></details>` : ''}${again}</div>`;
 }
-/* honest numbers about the learned parts, measured on data they did not see */
+/* the seven directions of the course: the method, the last thing it really did in this app, and its measured
+   accuracy (on data the model did not see). While a phone is used, the big screen shows each of them at work. */
 function aiCard() {
-  const o = S.opt || {}, cam = (camState.status || {}).report || {};
+  const o = S.opt || {}, a = S.ai || {}, cam = (camState.status || {}).report || {}, pr = (S.prices_tomorrow || []).map(r => r.price), h0 = S.holds[0];
+  const num = v => dec((+v).toFixed(1)), fresh = x => x && S.now - x.t < 180;
+  const soon = S.spots.filter(s => s.status === 'parked' && s.leave > S.now).sort((x, y) => x.leave - y.leave)[0];
   const rows = [
-    [t('ai_fc'), t('ai_fc_v', { m: dec(String(o.mae)), n: o.trained_on })],
-    [t('ai_stay'), t('ai_stay_v', { m: o.stay_mae, b: o.stay_base, n: o.stay_n })],
-    [t('ai_nlp'), o.nlp_acc != null ? t('ai_nlp_v', { a: Math.round(o.nlp_acc * 100), n: o.nlp_n, s: Math.round(o.nlp_acts * 100) }) : '—'],
-    [t('ai_cam'), cam.cv_accuracy != null ? t('ai_cam_cv', { a: Math.round(cam.cv_accuracy * 100), n: cam.images, k: cam.cv_folds }) : cam.accuracy != null ? t('ai_cam_v', { a: Math.round(cam.accuracy * 100), n: cam.images }) : '—'],
+    ['search', 'A*', a.search && t('ai_search_v', { s: a.search.spot, w: a.search.walk }), a.search && t('ai_search_n', { c: a.search.cells, b: a.search.blind }), a.search],
+    ['knowledge', 'forward chaining', a.knowledge && `${esc(a.knowledge.plate || '')} ${a.knowledge.open ? '✓' : '✕'} ${a.knowledge.why.map(k => t('kb_' + k)).join(' · ')}`, t('ai_knowledge_n', { n: a.rules }), a.knowledge],
+    ['uncertainty', 'Bayes · Monte Carlo', a.uncertainty ? t('ai_uncertainty_v', { t: when(a.uncertainty.at), p: pctTxt(a.uncertainty.p) }) : h0 && t('ai_uncertainty_h', { s: esc(h0.plate), p: pctTxt(1 - h0.p_noshow) }), t('ai_uncertainty_n'), a.uncertainty],
+    ['optimization', 'hill climbing', pr.length && t('ai_optimization_v', { a: num(Math.min(...pr)), b: num(Math.max(...pr)) }), o.steps && t('ai_optimization_n', { a: o.cost_before, b: o.cost_after, s: o.steps })],
+    ['ml', 'k-NN', soon && t('ai_ml_v', { s: soon.id, t: hm(soon.leave) }), t('ai_ml_n', { m: o.stay_mae, b: o.stay_base, l: num(o.mae) })],
+    ['nn', 'CNN · TensorFlow', a.camera && t('ai_nn_v', { s: esc(a.camera.name || a.camera.plate), p: pctTxt(a.camera.p) }), cam.cv_accuracy != null && t('ai_nn_n', { a: Math.round(cam.cv_accuracy * 100), b: Math.round(((cam.cv_scenes || {}).accuracy ?? cam.cv_accuracy) * 100), n: cam.images }), a.camera],
+    ['nlp', 'Naive Bayes', a.nlp && t('ai_nlp_v', { s: esc(a.nlp.text), i: t('i_' + a.nlp.intent), p: pctTxt(a.nlp.p) }), o.nlp_acc != null && t('ai_nlp_n', { a: Math.round(o.nlp_acc * 100), n: o.nlp_n, s: Math.round(o.nlp_acts * 100) }), a.nlp],
   ];
-  return `<details id="aAcc" ${isPhone() ? '' : 'open'}><summary>${t('ai_title')}</summary><div>${rows.map(([k, v]) => `<div class="li"><div><span class="plate" style="letter-spacing:0">${k}</span><small>${v}</small></div></div>`).join('')}<p class="mut" style="font-size:13px;margin-top:8px">${t('ai_note')}</p></div></details>`;
+  return `<div class="card wide"><p class="h3 tight">${t('ai_title')}</p><p class="mut fine">${t('ai_sub')}</p>
+    <ol class="ai7">${rows.map(([k, how, live, more, x]) => `<li class="${fresh(x) ? 'fresh' : ''}"><div class="between mid"><b>${t('ai_' + k)}</b><span class="badge">${how}</span></div>
+      <p>${live || `<span class="mut">${t('ai_' + k + '_try')}</span>`}</p>${more ? `<small>${more}</small>` : ''}</li>`).join('')}</ol><p class="mut fine">${t('ai_note')}</p></div>`;
 }
 function adminView() {
   const s = sel && S.spots.find(x => x.id === sel);
   const arr = S.arrivals.map(a => `<div class="li"><div><span class="plate">${esc(a.plate)}</span><small>${esc(a.spot_id)} · ${hm(a.arrived_at)}</small></div>${a.created_by === 'guard' ? `<span class="badge">${t('guest')}</span>` : diffBadge(a.eta_at, a.arrived_at)}</div>`).join('') || `<p class="empty">${t('no_arrivals')}</p>`;
   const tabs = `<div class="seg3 tabs" role="tablist">${['now', 'ai', 'manage'].map(k => `<button type="button" role="tab" aria-selected="${adminTab === k}" class="${adminTab === k ? 'on' : ''}" data-tab="${k}">${t('tab_' + k)}</button>`).join('')}</div>`;
-  if (adminTab === 'ai') return `${tabs}${simCard()}${forecastCard()}${aiCard()}
+  if (adminTab === 'ai') return `${tabs}${aiCard()}${forecastCard()}${simCard()}
     <details id="aRel"><summary>${t('drivers_rel')}</summary><div>${S.users.map(u => `<div class="li"><div><span class="plate">${esc(u.name)}</span><small>${esc(u.plate)} · ${u.reliability.shows}✓ ${u.reliability.no_shows}✕ ${u.reliability.late}⏱</small></div><span class="badge ${u.reliability.score >= 85 ? 'ok' : u.reliability.score < 72 ? 'bad' : ''}">${u.reliability.score}%</span></div>`).join('')}</div></details>`;
   if (adminTab === 'manage') return `${tabs}
     <div class="card stack"><p class="h3 tight">${t('demo_time')}</p>
@@ -776,10 +785,11 @@ function adminView() {
     <details id="aTariffs"><summary>${t('tariffs')}</summary><div><div class="tariffs">${S.tariffs.map(x => `<label class="field" for="tf-${x.id}">${pad(x.start_h)}:00–${pad(x.end_h)}:00<input id="tf-${x.id}" type="number" inputmode="decimal" step="0.1" min="0" value="${x.price}"></label>`).join('')}</div><button type="button" class="btn pri full" data-act="tariffs">${t('save')}</button></div></details>
     <div class="card"><p class="h3">${t('spot_type')}${s ? ' · <span style="color:var(--acc)">' + s.id + '</span>' : ''}</p>${s ? `<div class="opts four">${['regular', 'vip', 'staff', 'disabled'].map(v => `<button type="button" class="opt word ${s.type === v ? 'on' : ''}" data-type="${v}">${t('t_' + v)}</button>`).join('')}</div>` : `<p class="mut">${t('tap_spot')}</p>`}</div>`;
   return `${tabs}<div class="kpis">
-      <div class="kpi hl"><span>${t('k_load')}</span><b>${pct(S.load)}%</b><div class="meter"><i style="width:${pct(S.load)}%"></i></div></div>
-      <div class="kpi"><span>${t('k_rev')}</span><b>${money(S.revenue)}</b></div>
+      <div class="kpi hl"><span>${t('k_free')}</span><b>${S.counts.free}</b></div>
       <div class="kpi"><span>${t('k_hold')}</span><b>${S.counts.hold}</b></div>
-      <div class="kpi"><span>${t('k_parked')}</span><b>${S.counts.parked}</b></div></div>
+      <div class="kpi"><span>${t('k_parked')}</span><b>${S.counts.parked}</b></div>
+      <div class="kpi"><span>${t('k_load')}</span><b>${pct(S.load)}%</b><div class="meter"><i style="width:${pct(S.load)}%"></i></div></div>
+      <div class="kpi"><span>${t('k_rev')}</span><b>${money(S.revenue)}</b></div></div>
     <div class="card"><div class="between mid"><p class="h3 tight">${t('promises_title')}</p><span class="badge">${t('theta_badge', { p: pctTxt(S.theta) })}</span></div><div>${promiseRows(S.promises)}</div></div>
     <div class="card"><div class="between mid"><p class="h3 tight">${t('exp_title')}</p><span class="badge">${t('exp_total', { n: dec((Math.round(S.expected_arrivals * 10) / 10).toString()) })}</span></div>
       <div>${S.holds.map(h => { const p = Math.round((1 - h.p_noshow) * 100); return `<div class="li"><div><span class="plate">${esc(h.plate)}</span><small>${esc(h.spot)} · ${h.minutes} ${t('min')}</small></div><div class="prob"><span class="bar"><i style="width:${p}%;background:${p >= 60 ? 'var(--ok)' : p >= 35 ? 'var(--amber)' : 'var(--bad)'}"></i></span><b>${p}%</b></div></div>`; }).join('') || `<p class="empty">${t('no_holds')}</p>`}</div></div>
@@ -811,7 +821,7 @@ function shapeOf(root) {
   return d.innerHTML;
 }
 function render(force) {
-  if (!S) return;
+  if (!S || (role !== 'driver' && !S.lanes)) return;       // the guard's screen waits for the guard's data
   $('clock').innerHTML = `${hm(S.now)}${S.speed !== 1 ? `<small>×${S.speed}</small>` : ''}`;
   syncSpots(); drawSoon(); drawRoute();
   const panel = $('panel'), who = S.users.find(u => u.id === userId);
@@ -947,12 +957,12 @@ function pullEnd() {
 
 let firstLoad = true, asked = 0, shown = 0, lost = 0;
 async function refresh() {
-  const n = ++asked;
+  const n = ++asked, who = role + userId;
   let next;
   try { next = await (await fetch(`/api/state?user_id=${userId}&role=${role}`)).json(); }
   catch (e) { if (++lost >= 3) $('offline').hidden = false; return; }           // say it, instead of showing old data as if it were new
   lost = 0; $('offline').hidden = true;
-  if (n < shown) return;                                 // a slow old answer never replaces a newer one
+  if (n < shown || who !== role + userId) return;        // a slow old answer, or one for the screen that was just left
   shown = n;
   try {
     const hadMine = S && S.spots.find(s => s.mine)?.id;

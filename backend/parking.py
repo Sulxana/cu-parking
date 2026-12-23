@@ -385,8 +385,11 @@ def rank_spots(conn, types, limit=3, special_first=True, fits=lambda s: True):
     busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
     spots = [{"id": r["id"], "zone": r["zone"], "kind": r["kind"], "type": r["type"],
               "pts": json.loads(r["pts"])} for r in conn.execute("SELECT * FROM spots")]
-    return search.best_spots(spots, {s["id"] for s in spots} - busy, lambda s: s["type"] in types and fits(s), limit=limit,
-                             preferred=lambda s: special_first and s["type"] != "regular")
+    ranked = search.best_spots(spots, {s["id"] for s in spots} - busy, lambda s: s["type"] in types and fits(s), limit=limit,
+                               preferred=lambda s: special_first and s["type"] != "regular")
+    if ranked:
+        search.last = (ranked[0], busy)              # shown on the admin's "7 directions" card
+    return ranked
 
 
 def suggest_spot(conn, types=("regular",), special_first=True):

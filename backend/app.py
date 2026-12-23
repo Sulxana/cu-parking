@@ -17,6 +17,7 @@ import make_cert
 import parking
 import pricing
 import ml
+import knowledge
 import nlp
 import optimize
 import promises
@@ -192,9 +193,30 @@ lanes = {"enter": {}, "exit": {}}
 _lane_n = 0
 
 
+# The last thing each AI part really did, for the "7 directions" card of the admin: the audience sees every
+# method at work while the phone is used. Not stored: it starts empty after a reset or a restart.
+ai_last = {}
+
+
+def ai_did(part, **what):
+    ai_last[part] = {**what, "t": clock.now()}
+
+
+def ai_card():
+    """The last deeds of every AI part. A search may come from anywhere (the button, a sentence, a promise that
+    gets its spot, the guard), so the search module remembers it and its cost is worked out here, once."""
+    if search.last:
+        (won, busy), search.last = search.last, None
+        cells, blind = search.effort(spot_dicts(), won["spot"], busy)
+        ai_did("search", spot=won["spot"], walk=won["walk_m"], drive=won["drive_m"], cells=cells, blind=blind)
+    return {**ai_last, "rules": len(knowledge.RULES)}
+
+
 def at_gate(kind, result, by):
     """Show a decision at a barrier. by: camera | guard | app"""
     global _lane_n
+    if result.get("why"):
+        ai_did("knowledge", why=result["why"], open=bool(result.get("open")), kind=kind, plate=result.get("plate"))
     _lane_n += 1
     u = conn.execute("SELECT name FROM users WHERE plate=?", (result.get("plate"),)).fetchone()
     lanes[kind] = {**result, "kind": kind, "n": _lane_n, "at": clock.now(), "real": time.time(), "by": by,
@@ -210,6 +232,8 @@ def lane_waits(plate=None):
 
 def clear_lanes():
     lanes.update(enter={}, exit={})
+    ai_last.clear()
+    search.last = None
 
 
 def catch_up():
@@ -255,6 +279,7 @@ def state(user_id, role="admin"):
                 my["cancel_cost"] = parking.cancel_cost(r, now)          # said on the button before anybody presses it
                 route = search.best_spots(spot_dicts(), {r["spot_id"]}, lambda s: True, limit=1)   # A*: gate -> my spot
                 my["route"] = route[0]["path"] if route else None
+                my["foot"] = search.walk_from(spot_dicts(), r["spot_id"], set(active))[1]     # A*: my spot -> the building
                 # "are you still coming?": the question stands while a promise waits
                 if r["asked_at"] is not None and conn.execute("SELECT 1 FROM bookings WHERE status='promise'").fetchone():
                     my["answer_by"] = r["asked_at"] + promises.ANSWER_MIN * 60
@@ -338,7 +363,7 @@ def state(user_id, role="admin"):
             "dynamic": parking.dynamic_on(conn), "live": promises.live_on(conn), "hint": hint, "opt": opt_report,
             "prices_today": [r for r in price_rows if r["day"] == today_key],
             "prices_tomorrow": [r for r in price_rows if r["day"] != today_key],
-            "cases": disputes.cases(conn),
+            "cases": disputes.cases(conn), "ai": ai_card() if role in ("guard", "admin") else None,
             "parked_list": [{**{k: r[k] for k in ("plate", "spot_id", "arrived_at", "created_by", "guest_name")},
                              "name": names.get(r["user_id"]) or r["guest_name"], "app_user": r["user_id"] is not None,
                              "cash_chosen": bool(r["cash_chosen"]), **{k: v for k, v in parking.bill(conn, r, now, price_at).items() if k in ("due", "minutes", "free", "paid")}}
@@ -364,7 +389,7 @@ def driver_view(s, user_id):
     reliability, balances, promises or the journal, so it cannot show (or leak) them. The names stay
     only because the demo switches between drivers without a login."""
     hidden = ("promises", "events", "holds", "arrivals", "parked_list", "revenue", "opt", "expected_arrivals", "cases",
-              "lanes", "moves", "cash")
+              "lanes", "moves", "cash", "ai")
     s = {k: v for k, v in s.items() if k not in hidden}
     s["spots"] = [{k: v for k, v in x.items() if k not in ("plate", "leave_declared")} for x in s["spots"]]
     s["users"] = [u if u["id"] == user_id else {k: u[k] for k in ("id", "name", "plate")} for u in s["users"]]
@@ -466,7 +491,7 @@ def api_nlp():
                                params={"t": parking.update_eta(conn, now, uid, 10)["eta"]})
                 else:
                     out.update(intent="status", confidence=1.0, reply="nlp_status_hold", params={"spot": mine["spot_id"]})
-            elif meant is None and (nlp.coming(text) or not parser.sure(text)):                  # in doubt: ask, and change nothing
+            elif meant is None and (nlp.coming(text) and not nlp.wants_spot(text) or not parser.sure(text)):                  # in doubt: ask, and change nothing
                 out.update(reply="nlp_ask", confirm="intent", text=text)
             elif intent == "other":
                 out.update(reply="nlp_other")
@@ -518,6 +543,7 @@ def api_nlp():
             conn.execute("INSERT OR REPLACE INTO phrases VALUES (?,?,?)", (text, meant, now))
             out["learned"] = True
         db.log(conn, now, "nlp", text=text, intent=out["intent"])
+        ai_did("nlp", text=text[:60], intent=out["intent"], p=out["confidence"], asked=out.get("reply") == "nlp_ask")
         conn.commit()
     return jsonify(out)
 
@@ -591,7 +617,12 @@ def when(b, now):
 def api_promise_quote():
     """Uncertainty + ML + Optimization: the chance of a spot at the asked time, the curve, alternatives."""
     b = body()
-    return run(lambda c, now: promises.quote(c, now, models, user_of(b), when(b, now)))
+
+    def quote(c, now):
+        q = promises.quote(c, now, models, user_of(b), when(b, now))
+        ai_did("uncertainty", at=q["t"], p=q["p"])
+        return q
+    return run(quote)
 
 
 @app.post("/api/promise")
@@ -763,6 +794,8 @@ def api_camera():
         with lock:
             u = conn.execute("SELECT name FROM users WHERE plate=?", (seen["plate"],)).fetchone()
         out["driver"] = u["name"] if u else None
+    if seen["plate"]:
+        ai_did("camera", plate=seen["plate"], name=out["driver"], p=seen["confidence"])
     # the barrier-camera phone looks at every frame with act=false and only asks the
     # gate once the same car has been seen in a row (no log spam, one decision per car)
     if seen["plate"] and b.get("act", True):
