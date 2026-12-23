@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS bookings (
     reports INTEGER DEFAULT 0, moved_from TEXT, moved_at REAL,      -- "somebody stands on my spot" (disputes.py)
     paid REAL DEFAULT 0, paid_at REAL,       -- confirmed payments for parking (table payments has every one of them)
     quote REAL, quote_at REAL,               -- the amount last told to the driver at the exit, and when
+    held_before REAL DEFAULT 0,              -- minutes held just before by bookings without an arrival: the price goes on from there
     cash_chosen INTEGER DEFAULT 0,           -- the balance is too small and the driver said "I will pay in cash"
     sim_leave REAL);          -- "live yard" simulation only: when this anonymous car really leaves (hidden from the models)
 CREATE TABLE IF NOT EXISTS cars (        -- a driver's other cars; users.plate is the one they drive now
@@ -137,7 +138,7 @@ def init(conn, now):
     if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         reset(conn, now)
     conn.executescript(SCHEMA)               # tables that a newer version added; the existing ones stay as they are
-    for table, column in (("bookings", "cash_chosen"), ("tariffs", "manual"), ("visits", "real"),
+    for table, column in (("bookings", "cash_chosen"), ("bookings", "held_before"), ("tariffs", "manual"), ("visits", "real"),
                           ("prices", "low"), ("prices", "high"), ("prices", "demand")):      # keep the demo data
         if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER DEFAULT 0")

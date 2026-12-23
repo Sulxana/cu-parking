@@ -434,7 +434,7 @@ def tick(conn, now, models):
             ok, kb = knowledge.decide_release(True, False, p >= RELEASE_P, h["asked_at"] is not None, waited)
             if ok:
                 minutes = (now - h["created_at"]) / 60
-                cost = parking._charge(conn, h, 0.0 if h["free"] else pricing.hold_cost(h["base_rate"], minutes))
+                cost = parking._charge(conn, h, parking.hold_so_far(h, minutes))
                 conn.execute("UPDATE bookings SET status='released', released_at=?, left_at=?, hold_cost=? WHERE id=?",
                              (now, now, cost, h["id"]))
                 log(conn, now, "released", plate=h["plate"], spot=h["spot_id"], p=min(99, round(p * 100)), to=b["plate"])

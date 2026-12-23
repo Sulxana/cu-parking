@@ -7,6 +7,8 @@ Agreed rules:
   x duration multiplier (x1, x1.5, x2, x3 for each 15 minutes).
 - After 60 minutes without arrival the booking is cancelled.
 - Cancelling within the first 2 minutes is free.
+- A driver who books again within an hour of a booking that ended without an arrival (cancelled, expired, handed
+  over) goes on from the minute where it ended. Otherwise "cancel and book again" would hold a spot all day at x1.
 - The hold rate is fixed at the moment of booking; parking is billed per
   minute, each minute at the price of its own hour.
 """
@@ -46,10 +48,10 @@ def hold_mult(minute):
     return 3.0
 
 
-def hold_cost(base_rate, minutes):
-    """Cost of holding for `minutes` whole minutes at `base_rate` GEL/hour."""
+def hold_cost(base_rate, minutes, before=0):
+    """Cost of holding for `minutes` whole minutes at `base_rate` GEL/hour, after `before` minutes already held."""
     minutes = int(min(minutes, MAX_HOLD_MIN))
-    return sum(base_rate / 60 * hold_mult(m) for m in range(minutes))
+    return sum(base_rate / 60 * hold_mult(before + m) for m in range(minutes))
 
 
 def park_cost(price_at, start_ts, end_ts):

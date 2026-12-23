@@ -186,6 +186,21 @@ def text_of(b, name, longest=60, default=None):
     return v.strip()
 
 
+@app.before_request
+def only_our_pages():
+    """A page of another website, open in the same browser, must not press our buttons ("start over", "top up")."""
+    origin = request.headers.get("Origin")
+    if request.method == "POST" and origin and origin.split("://")[-1] != request.host:
+        return jsonify({"ok": False, "error": "other_site"}), 403
+
+
+@app.after_request
+def safe_headers(r):
+    r.headers["X-Content-Type-Options"] = "nosniff"                  # a file is never run as something else
+    r.headers["Content-Security-Policy"] = "frame-ancestors 'self'"  # nobody shows our buttons inside their page
+    return r
+
+
 @app.errorhandler(parking.ParkingError)
 def refused(e):
     return jsonify({"ok": False, "error": e.code, **e.data}), 400
@@ -324,8 +339,8 @@ def state(user_id, role="admin"):
             if r["status"] == "hold":
                 mins = (now - r["created_at"]) / 60
                 my["live_minutes"] = int(mins)
-                my["live_cost"] = pricing.hold_cost(r["base_rate"], mins)
-                my["mult"] = pricing.hold_mult(int(mins))
+                my["live_cost"] = parking.hold_so_far(r, mins)
+                my["mult"] = pricing.hold_mult(int((r["held_before"] or 0) + mins))
                 my["cancel_cost"] = parking.cancel_cost(r, now)          # said on the button before anybody presses it
                 route = search.best_spots(spot_dicts(), {r["spot_id"]}, lambda s: True, limit=1)   # A*: gate -> my spot
                 my["route"] = route[0]["path"] if route else None
@@ -404,7 +419,7 @@ def state(user_id, role="admin"):
     out = {"now": now, "epoch": (conn.execute("SELECT v FROM settings WHERE k='epoch'").fetchone() or [""])[0], "speed": clock.speed, "load": load, "park_price": price,
             "promises": plist, "free_for_me": free_for_me, "theta": promises.threshold(conn),
             "lead_min": promises.LEAD_MIN, "grace_min": promises.GRACE_MIN,
-            "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
+            "held_before": parking.held_before(conn, now, user_id) if user_id else 0, "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
             "spots": spots, "tariffs": tariffs, "my": my, "counts": counts,
             "revenue": revenue, "arrivals": arrivals, "events": events,
             "users": [{**dict(r), "cars": [x["plate"] for x in conn.execute("SELECT plate FROM cars WHERE user_id=? ORDER BY plate", (r["id"],))], "reliability": rel[r["id"]], "usual_stay": models.usual.get(r["id"])}
@@ -436,14 +451,14 @@ def moves(names, since, limit=8):
 
 
 def driver_view(s, user_id):
-    """Data minimisation: a driver's phone never receives whose car stands where, other drivers'
-    reliability, balances, promises or the journal, so it cannot show (or leak) them. The names stay
+    """Data minimisation: a driver's phone never receives whose car stands where, other drivers' plates,
+    reliability, balances, promises or the journal, so it cannot show (or leak) them. The first names stay
     only because the demo switches between drivers without a login."""
     hidden = ("promises", "events", "holds", "arrivals", "parked_list", "revenue", "opt", "expected_arrivals", "cases", "calls",
               "lanes", "moves", "cash", "ai")
     s = {k: v for k, v in s.items() if k not in hidden}
     s["spots"] = [{k: v for k, v in x.items() if k not in ("plate", "leave_declared")} for x in s["spots"]]
-    s["users"] = [u if u["id"] == user_id else {k: u[k] for k in ("id", "name", "plate")} for u in s["users"]]
+    s["users"] = [u if u["id"] == user_id else {k: u[k] for k in ("id", "name")} for u in s["users"]]
     return s
 
 
@@ -633,7 +648,7 @@ def nlp_price(now, slots, text):
 def nlp_free(now, uid, user, slots, mine):
     """Free spots for this driver, in the zone they asked about; for a later time, the chance of a spot."""
     if (slots.get("at") or 0) > now + pricing.MAX_ETA_MIN * 60 and not mine:
-        q = promises.quote(conn, now, models, uid, slots["at"])
+        q = chance(now, uid, slots["at"])
         params = {"t": q["t"], "p": q["p"], "alt_t": q["t"]}
         return {"reply": "nlp_chance", "params": params, "confirm": "promise_alt" if q["ok"] else None}
     free = set(promises._free_spots(conn, promises.allowed_types(user)))
@@ -652,7 +667,7 @@ def nlp_again(now, uid, mine, slots, when):
         if when > (mine["eta_at"] or now) + 60:
             return {"reply": "nlp_late", "params": {"t": parking.update_eta(conn, now, uid, round((when - max(mine["eta_at"] or now, now)) / 60))["eta"]}}
         return {"reply": "nlp_status_hold", "params": {"spot": mine["spot_id"]}}          # earlier: the spot is already kept
-    q = promises.quote(conn, now, models, uid, when)
+    q = chance(now, uid, when)
     if abs(q["t"] - mine["eta_at"]) < 60:
         return {"reply": "nlp_status_promise", "params": {"t": mine["eta_at"], "a": mine["eta_at"] - promises.LEAD_MIN * 60}}
     if q["ok"]:
@@ -682,7 +697,7 @@ def nlp_book(now, uid, user, slots, mine=None, lecture=False):
     if day or (eta is not None and eta > pricing.MAX_ETA_MIN) or not free:
         if when is None:
             return {"reply": "nlp_full_when"}
-        q = promises.quote(conn, now, models, uid, when)
+        q = chance(now, uid, when)
         if q["ok"]:
             res = promises.create(conn, now, models, uid, q["t"])
             return {"reply": "nlp_promised", "params": {"t": res["t"], "p": res["p"]}}
@@ -694,7 +709,8 @@ def nlp_book(now, uid, user, slots, mine=None, lecture=False):
                 "params": {"t": q["t"], "p": q["p"]}}
     spot, zone, avoid = slots.get("spot"), slots.get("zone"), slots.get("avoid_zone")
     eta = eta if eta and eta > 0 else None
-    if not spot or conn.execute("SELECT 1 FROM bookings WHERE spot_id=? AND status IN ('hold','parked')", (spot,)).fetchone():
+    if not spot or not conn.execute("SELECT 1 FROM spots WHERE id=?", (spot,)).fetchone() or \
+            conn.execute("SELECT 1 FROM bookings WHERE spot_id=? AND status IN ('hold','parked')", (spot,)).fetchone():
         ranked = parking.rank_spots(conn, types, limit=1, fits=lambda s: not spot and (
             (not zone or s["zone"] == zone) and s["zone"] != avoid)) or parking.rank_spots(conn, types, limit=1)
         best = ranked[0]["spot"]
@@ -742,14 +758,17 @@ def api_promise_quote():
     """Uncertainty + ML + Optimization: the chance of a spot at the asked time, the curve, alternatives."""
     b = body()
 
-    def quote(c, now):
-        q = promises.quote(c, now, models, user_of(b), when(b, now))
-        ai_did("uncertainty", at=q["t"], p=q["p"])
-        if not q["ok"]:                              # wanted a spot at that time and there will be none
-            forecast.refuse(c, q["t"], c.execute("SELECT plate FROM users WHERE id=?", (user_of(b),)).fetchone()[0])
-            c.commit()
-        return q
-    return run(quote)
+    return run(lambda c, now: chance(now, user_of(b), when(b, now)))
+
+
+def chance(now, uid, T):
+    """The chance of a spot at T, asked by a button or by a sentence. No safe spot then: that demand is remembered."""
+    q = promises.quote(conn, now, models, uid, T)
+    ai_did("uncertainty", at=q["t"], p=q["p"])
+    if not q["ok"]:
+        forecast.refuse(conn, q["t"], conn.execute("SELECT plate FROM users WHERE id=?", (uid,)).fetchone()[0])
+        conn.commit()
+    return q
 
 
 @app.post("/api/promise")
@@ -843,6 +862,12 @@ def open_calls():
     return [dict(r) for r in conn.execute(
         "SELECT c.id, c.ts, c.text, c.user_id, u.name, u.plate, b.spot_id AS spot, b.status FROM calls c JOIN users u ON u.id=c.user_id "
         "LEFT JOIN bookings b ON b.user_id=c.user_id AND b.status IN ('hold','parked','promise') WHERE c.closed_at IS NULL ORDER BY c.ts")]
+
+
+@app.post("/api/guard/gone")
+def api_guard_gone():
+    """This car is not in the yard any more: its spot is free again, the barrier stays as it is."""
+    return run(parking.close_gone, plate_of(body()))
 
 
 @app.post("/api/guard/saw")
@@ -1005,7 +1030,7 @@ def api_topup():
     """Simulated payment: add money to a demo driver's virtual balance. If this driver's car stands at the exit
     only because the balance was too small, it is charged now and the barrier opens."""
     b = body()
-    uid, amount = user_of(b), round(number(b, "amount", 0, 500, default=10, error="bad_amount"), 2)
+    uid, amount = user_of(b), round(number(b, "amount", .01, 500, default=10, error="bad_amount"), 2)
 
     def topup(conn, now):
         if not conn.execute("UPDATE users SET balance = balance + ? WHERE id=?", (amount, uid)).rowcount:

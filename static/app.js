@@ -21,6 +21,7 @@ let wallet = false; // the balance card is open
 let pv = null;     // promise sheet: { move, q: quote, loading, err, custom, tmr }
 let best = null;   // ranked best spots from the Search module (A*)
 let chat = null;   // last NLP answer
+let askGone = null;     // the guard pressed "this car is not here any more": its plate, until they confirm
 let askCancel = false; // "cancel" was pressed once: the card asks if it is meant
 let lowBal = null;     // { need }: the booking was refused because of the balance
 let adminTab = tabStore.get('cu-tab', 'now');
@@ -482,7 +483,7 @@ function driverView() {
       ${my.kept_until ? `<div class="askbox mt12" role="alert"><p class="h3 tight">${t('ask_title')}</p><p class="mut" style="margin:4px 0 10px">${t(my.kept_until > S.now ? 'ask_sub' : 'ask_over', { t: hm(my.kept_until) })}</p>
         <button type="button" class="btn acc full" data-act="late" data-m="10">${t('ask_yes', { m: 10 })}</button><button type="button" class="btn sm ghost full mt8" data-act="cancel">${t('ask_no')}</button></div>` : ''}
       <div class="between mt8"><p class="hero">${esc(my.spot_id)}</p>${my.free ? '' : `<p class="hero" data-k="cost">${money(my.live_cost)}</p>`}</div>
-      ${my.free ? '' : progress(my.live_minutes)}
+      ${my.free ? '' : progress(my.live_minutes + (my.held_before || 0))}
       <p class="mut mt8" data-k="exp">${t('expires', { t: hm(my.created_at + 3600) })}${my.eta_at ? ' · ' + t('eta_at', { t: hm(my.eta_at) }) : ''}</p>
       <p class="mut">${t('enter_at_gate')}</p>
       ${my.kept_until ? '' : cancelRow(`<div class="grid2 mt12"><button type="button" class="btn sm" data-act="late" data-m="10">${t('late_btn', { m: 10 })}</button><button type="button" class="btn sm ghost" data-act="cancel-ask">${t('cancel')}</button></div>`, `<span data-k="cx">${my.cancel_cost > 0 ? t('cancel_q', { s: my.spot_id, m: money(my.cancel_cost) }) : t('cancel_q_free', { s: my.spot_id })}</span>`)}
@@ -522,7 +523,7 @@ function driverView() {
     return ['spot' + s.id, `<div class="card">${head}${why}
       <p class="h3 mt16 tight">${t('arrive_in')}</p><div class="opts mt8" data-k="opts">${opts}</div>
       ${total}${go}
-      <p class="mut center mt8 fine" data-k="rate">${gratis ? t('expires_60') : t('price_line', { p: money(S.hold_rate) })}</p></div>`];
+      <p class="mut center mt8 fine" data-k="rate">${gratis ? t('expires_60') : t('price_line', { p: money(S.hold_rate * holdMult(S.held_before)) }) + (S.held_before >= 1 ? ' ' + t('held_again', { m: Math.round(S.held_before) }) : '')}</p></div>`];
   }
   const z = zoneStats(), order = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
   const zones = order.filter(k => z[k]).map(k => `<button type="button" class="zchip ${z[k].free ? '' : 'off'}" data-zone="${k}">${t('z_' + k)}<b>${z[k].free}</b></button>`).join('');
@@ -561,10 +562,11 @@ function priceAt(ts) {
   const r = S.tariffs.find(x => x.start_h < x.end_h ? h >= x.start_h && h < x.end_h : h >= x.start_h || h < x.end_h);
   return r ? r.price : S.park_price;
 }
+const holdMult = m => m < 15 ? 1 : m < 30 ? 1.5 : m < 45 ? 2 : 3;         // as in pricing.py
 /* what a booking will cost in total: hold until arrival + parking for the usual stay (ML), every hour at its own price */
 function estimate(etaMin) {
-  const m = etaMin || 0, base = S.hold_rate;
-  let hold = 0; for (let i = 0; i < Math.min(m, 60); i++) hold += base / 60 * (i < 15 ? 1 : i < 30 ? 1.5 : i < 45 ? 2 : 3);
+  const m = etaMin || 0, base = S.hold_rate, before = S.held_before;
+  let hold = 0; for (let i = 0; i < Math.min(m, 60); i++) hold += base / 60 * holdMult(before + i);
   const me = S.users.find(u => u.id === userId), hours = me && me.usual_stay ? me.usual_stay / 60 : 2;
   let park = 0; const from = S.now + m * 60, mins = Math.round(hours * 60);
   for (let i = 0; i < mins; i += 5) park += priceAt(from + i * 60) / 12;
@@ -621,7 +623,7 @@ async function scan(gate, image) {
   } finally { camState.busy = false; await refresh(); render(true); }
 }
 function feed(n = 12) {
-  return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost), comp: money(e.comp), at: e.t ? (e.kind === 'invited' ? when(e.t) : hm(e.t)) : '' })}</li>`).join('')}</ul>`;
+  return `<ul class="feed">${S.events.slice(0, n).map(e => `<li><b>${hm(e.ts)}</b>${t('ev_' + e.kind, { ...e, total: money(e.total), cost: money(e.cost), comp: money(e.comp), unpaid: money(e.unpaid), at: e.t ? (e.kind === 'invited' ? when(e.t) : hm(e.t)) : '' })}</li>`).join('')}</ul>`;
 }
 /* promises the guard and the admin see: who is coming, when, how likely, and whether a spot is assigned */
 function promiseRows(list) {
@@ -679,7 +681,9 @@ function laneCard(x) {
     + (!due ? `<button type="button" class="btn acc full" data-act="let-out" data-plate="${esc(x.plate)}">${t('g_open_now')}</button>`
       : `${x.can_balance ? `<button type="button" class="btn acc full" data-act="let-out" data-pay="balance" data-plate="${esc(x.plate)}" data-due="${x.due}">${t('g_from_app')}</button>` : ''}
         <button type="button" class="btn ${x.can_balance ? 'ghost' : 'acc'} full" data-act="let-out" data-pay="cash" data-plate="${esc(x.plate)}" data-due="${x.due}">${t('g_cash_ok', { m: money(x.due) })}</button>
-        <p class="mut center" style="margin:0;font-size:13px">${t('g_locked')}</p>`));
+        <p class="mut center" style="margin:0;font-size:13px">${t('g_locked')}</p>`)
+    + (!x.quote ? '' : askGone !== x.plate ? minor(['gone-ask', t('gone_btn')])
+      : `<div class="askbox"><p style="margin:0">${t('gone_q', { p: esc(x.plate), s: esc(x.spot) })}</p><div class="grid2 mt12"><button type="button" class="btn sm bad" data-act="gone" data-plate="${esc(x.plate)}">${t('gone_yes')}</button><button type="button" class="btn sm ghost" data-act="gone-no">${t('no_keep')}</button></div></div>`));
 }
 /* cars whose plate contains what is being typed: one tap instead of typing the rest */
 function typedRows() {
@@ -751,7 +755,7 @@ function simCard() {
   const head = `<p class="h3" style="margin:0">${t('sim_title')}</p>`;
   const again = `<button type="button" class="btn sm ghost full mt12" data-act="sim-run" ${busy ? 'disabled' : ''}>${t(busy ? 'sim_running' : 'sim_run')}</button>`;
   if (!r) return `<div class="card">${head}<p class="mut mt8">${t(simState.status === 'error' ? 'sim_error' : 'sim_wait')}</p>${again}</div>`;
-  const c = r.classic, p = r.promises, keep = p.promised ? Math.round(100 * p.kept / p.promised) : null;
+  const c = r.classic, p = r.promises, keep = p.promised ? pctTxt(p.kept / p.promised) : null;
   const num = v => dec((Math.round(v * 10) / 10).toString());
   const row = (label, a, b, better, fmt = num) => {
     const m = Math.max(a, b) || 1, d = a ? Math.round(100 * (b - a) / a) : 0;
@@ -898,7 +902,7 @@ function render(force) {
 let usersKey = '';
 function listUsers() {
   usersKey = S.users.map(u => u.id + u.name + u.plate).join();
-  $('user').innerHTML = S.users.map(u => `<option value="${u.id}" ${u.id === userId ? 'selected' : ''}>${esc(u.name)} · ${esc(u.plate)}</option>`).join('');
+  $('user').innerHTML = S.users.map(u => `<option value="${u.id}" ${u.id === userId ? 'selected' : ''}>${esc(u.name)}${u.plate ? ' · ' + esc(u.plate) : ''}</option>`).join('');
 }
 function applyChrome() {
   document.documentElement.lang = lang;
@@ -1111,6 +1115,7 @@ $('panel').addEventListener('click', async e => {
   if (b.dataset.eta !== undefined) { haptic(); eta = b.dataset.eta ? +b.dataset.eta : null; render(true); return; }
   if (b.dataset.tab) { haptic(); adminTab = b.dataset.tab; tabStore.set('cu-tab', adminTab); askReset = false; if (adminTab === 'ai') await loadSim(); lastKey = ''; applyChrome(); scrollTo(0, 0); return; }
   if (a === 'person') { haptic(); askRemove = askRemove === +b.dataset.id ? null : +b.dataset.id; render(true); return; }
+  if (a === 'gone-ask' || a === 'gone-no') { haptic(); askGone = a === 'gone-ask' ? S.lanes.exit.plate : null; render(true); return; }
   if (a === 'cancel-ask' || a === 'cancel-no') { haptic(); askCancel = a === 'cancel-ask'; render(true); return; }
   if (a === 'reset' && !askReset) { haptic(); askReset = true; render(true); setTimeout(() => { askReset = false; render(); }, 4000); return; }
   if (a === 'close') { sel = null; eta = null; lowBal = null; syncSpots(); drawRoute(); render(true); return; }
@@ -1133,6 +1138,7 @@ $('panel').addEventListener('click', async e => {
     if (j.ok) { takenOpen = false; chat = null; toast(t(j.result.own_spot ? 'taken_done_own' : 'taken_done', { s: j.result.to, m: j.result.metres })); }
   }
   else if (a === 'call' || a === 'call-off') { const j = await api('/api/problem', { user_id: userId, done: a === 'call-off' }); if (j.ok) { if (chat && chat.intent === 'problem') chat = null; if (a === 'call') toast(t('nlp_problem')); } }
+  else if (a === 'gone') { askGone = null; const j = await api('/api/guard/gone', { plate: b.dataset.plate }); if (j.ok) { await api('/api/gate/clear', { kind: 'exit' }); toast(t('gone_done', { s: j.result.spot })); } }
   else if (a === 'solved') await api('/api/guard/solved', { id: +b.dataset.id });
   else if (a === 'uninvite') { const j = await api('/api/admin/guest/cancel', { id: +b.dataset.id }); if (j.ok) toast(t('nlp_cancelled')); }
   else if (a === 'car-remove') await api('/api/admin/car/remove', { plate: b.dataset.plate });

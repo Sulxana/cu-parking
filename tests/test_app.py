@@ -400,7 +400,7 @@ def test_a_drivers_phone_gets_no_data_about_others(c):
     s = c.get("/api/state?user_id=2").get_json()
     assert not {"events", "holds", "promises", "arrivals", "parked_list", "revenue"} & set(s)
     assert all("plate" not in x for x in s["spots"])
-    assert all(set(u) == {"id", "name", "plate"} for u in s["users"] if u["id"] != 2)
+    assert all(set(u) == {"id", "name"} for u in s["users"] if u["id"] != 2)
     assert next(u for u in s["users"] if u["id"] == 2)["reliability"]["score"] > 0
     q = c.post("/api/promise/quote", json={"user_id": 2, "hhmm": "11:00"}).get_json()["result"]
     assert set(q["why"]["noshow"]) == {"p"}

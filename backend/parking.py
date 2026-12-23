@@ -118,9 +118,22 @@ def use_car(conn, now, plate):
     log(conn, now, "other_car", plate=plate, name=r["name"])
 
 
-def balance_needed(price, lot_load):
+def balance_needed(price, lot_load, before=0):
     """What a driver must have to book a paid spot: the price of the longest possible hold (60 minutes)."""
-    return max(MIN_BALANCE, math.ceil(pricing.hold_cost(price * pricing.hold_pct(lot_load), pricing.MAX_HOLD_MIN) * 100 - 1e-6) / 100)
+    return max(MIN_BALANCE, math.ceil(pricing.hold_cost(price * pricing.hold_pct(lot_load), pricing.MAX_HOLD_MIN, before) * 100 - 1e-6) / 100)
+
+
+def held_before(conn, now, user_id):
+    """Minutes this driver has just held a spot without coming: their last booking, if it ended in the last hour."""
+    b = conn.execute("SELECT * FROM bookings WHERE user_id=? AND created_by != 'history' AND spot_id IS NOT NULL ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+    if not b or b["status"] not in ("cancelled", "expired", "released") or b["free"] or now - b["left_at"] > 3600:
+        return 0.0
+    return min(pricing.MAX_HOLD_MIN, (b["held_before"] or 0) + max(0.0, b["left_at"] - b["created_at"]) / 60)
+
+
+def hold_so_far(b, minutes):
+    """What this booking costs after `minutes` of holding."""
+    return 0.0 if b["free"] else pricing.hold_cost(b["base_rate"], minutes, b["held_before"] or 0)
 
 
 def _charge(conn, b, total):
@@ -137,7 +150,7 @@ def _charge(conn, b, total):
 def cancel_cost(b, now):
     """What cancelling this hold costs at the moment `now` (free in the first 2 minutes)."""
     minutes = (now - b["created_at"]) / 60
-    return 0.0 if minutes <= pricing.FREE_CANCEL_MIN or b["free"] else pricing.hold_cost(b["base_rate"], minutes)
+    return 0.0 if (b["held_before"] or 0) + minutes <= pricing.FREE_CANCEL_MIN else hold_so_far(b, minutes)
 
 
 def expire_holds(conn, now):
@@ -146,7 +159,7 @@ def expire_holds(conn, now):
     limit = now - pricing.MAX_HOLD_MIN * 60
     for b in conn.execute("SELECT *, CASE WHEN created_by='admin' THEN MAX(created_at, eta_at) ELSE created_at END AS since "
                           "FROM bookings WHERE status='hold' AND since<=?", (limit,)).fetchall():
-        cost = _charge(conn, b, 0.0 if b["free"] else pricing.hold_cost(b["base_rate"], pricing.MAX_HOLD_MIN))
+        cost = _charge(conn, b, hold_so_far(b, pricing.MAX_HOLD_MIN))
         conn.execute("UPDATE bookings SET status='expired', hold_cost=?, left_at=? WHERE id=?",
                      (cost, b["since"] + pricing.MAX_HOLD_MIN * 60, b["id"]))
         log(conn, b["since"] + pricing.MAX_HOLD_MIN * 60, "expired", spot=b["spot_id"], plate=b["plate"], cost=round(cost, 2))
@@ -166,8 +179,8 @@ def book(conn, now, user_id, spot_id, eta_min=None):
     has_active = bool(conn.execute("SELECT 1 FROM bookings WHERE user_id=? AND status IN ('hold','parked','promise')",
                                    (user_id,)).fetchone())
     spot_free = not conn.execute("SELECT 1 FROM bookings WHERE spot_id=? AND status IN ('hold','parked')", (spot_id,)).fetchone()
-    price, lot_load = price_at(conn)(now), load(conn)
-    need = balance_needed(price, lot_load)
+    price, lot_load, before = price_at(conn)(now), load(conn), held_before(conn, now, user_id)
+    need = balance_needed(price, lot_load, before)
     ok, kb = knowledge.decide_booking(user, spot, spot_free, has_active, user["balance"] >= need)
     if not ok:
         # which premise of rule R9 (can_book) failed, in the order a driver would fix them
@@ -177,8 +190,8 @@ def book(conn, now, user_id, spot_id, eta_min=None):
     base = 0.0 if free else price * pricing.hold_pct(lot_load)
     eta_at = now + eta_min * 60 if eta_min else None
     conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at,"
-                 " eta_at, base_rate, free, role, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                 (user_id, user["plate"], spot_id, "app", "hold", now, eta_at, base, int(free), user["role"], "now"))
+                 " eta_at, base_rate, free, role, kind, held_before) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (user_id, user["plate"], spot_id, "app", "hold", now, eta_at, base, int(free), user["role"], "now", before))
     log(conn, now, "booked", spot=spot_id, plate=user["plate"], eta=eta_min, rate=round(base, 2))
     conn.commit()
     return {"free": free, "proof": [r for _, r, _ in kb.why("can_book")]}
@@ -259,8 +272,7 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
         log(conn, now, "entered", spot=re_spot, plate=plate, diff=diff, after_release=True)
         conn.commit()
         return {"open": True, "spot": re_spot, "diff": diff, "why": proof, "after_release": True}
-    minutes = (now - b["created_at"]) / 60
-    cost = 0.0 if b["free"] else pricing.hold_cost(b["base_rate"], minutes)
+    cost = hold_so_far(b, (now - b["created_at"]) / 60)
     diff = round((now - b["eta_at"]) / 60) if b["eta_at"] else None
     conn.execute("UPDATE bookings SET status='parked', arrived_at=?, hold_cost=? WHERE id=?", (now, cost, b["id"]))
     log(conn, now, "entered", spot=b["spot_id"], plate=plate, diff=diff)
@@ -332,6 +344,22 @@ def _receipt(b, bl, **more):
     return {"plate": b["plate"], "spot": b["spot_id"], "arrived_at": b["arrived_at"], "guest": b["guest_name"] or None,
             "by_guard": b["created_by"] == "guard", "app_user": b["user_id"] is not None,
             "cash_chosen": bool(b["cash_chosen"]), **bl, **more}
+
+
+def close_gone(conn, now, plate):
+    """The guard sees that this car is not in the yard any more (it left behind another one, or the record was wrong).
+    The spot is free again and no barrier opens. What was still to pay is not invented as paid: it stays in the
+    journal as unpaid."""
+    b = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone()
+    if not b:
+        raise ParkingError("not_parked")
+    bl = bill(conn, b, now)
+    conn.execute("UPDATE bookings SET status='done', left_at=?, hold_cost=?, park_cost=? WHERE id=?",
+                 (now, min(bl["hold_cost"], bl["paid"]), max(0.0, bl["paid"] - bl["hold_cost"]), b["id"]))
+    conn.execute("DELETE FROM cases WHERE booking_id=?", (b["id"],))
+    log(conn, now, "gone", plate=plate, spot=b["spot_id"], unpaid=bl["due"])
+    conn.commit()
+    return {"spot": b["spot_id"], "unpaid": bl["due"]}
 
 
 def similar_inside(conn, plate, limit=3):
