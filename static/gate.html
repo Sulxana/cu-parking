@@ -118,7 +118,7 @@ const T = {
     tune: 'კამერის მორგება ამ ოთახზე', tuneT: 'მორგება · 1 წუთი', tuneS: 'დააჭირე და 5 წამი ნელა ატრიალე მანქანა კამერის წინ.', c_none: 'ცარიელი ზოლი', c_car1: 'ლურჯი სატვირთო', c_car2: 'წითელი მანქანა', c_car3: 'ყვითელი სატვირთო', taking: 'ვიღებ… {i}/12', learning: 'ვსწავლობ…', learned: 'ისწავლა. შემოწმება: {r}% სწორია', fine: 'კამერა ამ ოთახს ისედაც კარგად ცნობს: {r}% სწორია', more: 'დარჩა: {n}', forget: 'დავიწყება', done: 'მზადაა', first: 'ჯერ კამერა ჩართე',
     hint: 'დადგი ტელეფონი სადგამზე და მიმართე ზოლისკენ, სადაც მანქანა ჩერდება.',
     https: 'კამერა მხოლოდ HTTPS-ით მუშაობს. გახსენი https://<კომპიუტერის IP>:5443/gate', live: 'ცოცხლად', waiting: 'მანქანას ველოდები…', waitSub: 'კამერა ყოველ წამს ამოწმებს ზოლს',
-    looking: 'ვამოწმებ…', welcome: 'შემობრძანდით, {n}!', welcomeG: 'შემობრძანდით!', spot: 'ადგილი {s}', bye: 'ნახვამდის, {n}!', byeG: 'ნახვამდის!', pay: 'ღირებულება {m}', booth: 'გადახდა ჯიხურთან',
+    looking: 'ვამოწმებ…', closer: 'კარგად ვერ ვხედავ', closerSub: 'მიუახლოვე მანქანა კამერას და ხელი კადრიდან გაიღე', welcome: 'შემობრძანდით, {n}!', welcomeG: 'შემობრძანდით!', spot: 'ადგილი {s}', bye: 'ნახვამდის, {n}!', byeG: 'ნახვამდის!', pay: 'ღირებულება {m}', booth: 'გადახდა ჯიხურთან',
     nobook: 'ჯავშანი არ არის', nobookSub: 'შლაგბაუმი დაკეტილია · ჯერ დაჯავშნე აპში', inside: 'უკვე შიგნითაა', wait: 'ცოტა დაიცადე', gone: 'თავისუფალი ადგილი არ არის', notin: 'ეს მანქანა შიგნით არ არის', unsure: 'კამერა ეჭვობს · {c}%', unsureSub: 'დაცვამ უნდა დაადასტუროს',
     confirm: 'დაცვამ დაადასტურა — გაღება', loading: 'მოდელი იტვირთება…', nomodel: 'კამერის მოდელი არ არის', empty: 'ცარიელი ზოლი', model: 'CNN · სიზუსტე {a}%', back: 'აპში დაბრუნება', err: 'სერვერთან კავშირი არ არის',
     early: '{m} წთ-ით ადრე', late: '{m} წთ-ით გვიან', ontime: 'დროზე', fused: 'კამერა {r}% → მოლოდინთან ერთად {c}%' },
@@ -126,7 +126,7 @@ const T = {
     tune: 'Tune the camera to this room', tuneT: 'Tuning · 1 minute', tuneS: 'Press, then turn the car slowly in front of the camera for 5 seconds.', c_none: 'Empty lane', c_car1: 'Blue truck', c_car2: 'Red car', c_car3: 'Yellow truck', taking: 'Taking… {i}/12', learning: 'Learning…', learned: 'Learned. Check: {r}% right', fine: 'The camera already works well in this room: {r}% right', more: 'Left: {n}', forget: 'Forget', done: 'Done', first: 'Turn the camera on first',
     hint: 'Put the phone on a stand and point it at the lane where cars stop.',
     https: 'The camera needs HTTPS. Open https://<computer IP>:5443/gate', live: 'Live', waiting: 'Waiting for a car…', waitSub: 'The camera checks the lane every second',
-    looking: 'Checking…', welcome: 'Welcome, {n}!', welcomeG: 'Welcome!', spot: 'Spot {s}', bye: 'Goodbye, {n}!', byeG: 'Goodbye!', pay: 'Total {m}', booth: 'Pay at the booth',
+    looking: 'Checking…', closer: 'I cannot see it well', closerSub: 'Bring the car closer and keep hands out of the picture', welcome: 'Welcome, {n}!', welcomeG: 'Welcome!', spot: 'Spot {s}', bye: 'Goodbye, {n}!', byeG: 'Goodbye!', pay: 'Total {m}', booth: 'Pay at the booth',
     nobook: 'No booking', nobookSub: 'The barrier stays closed · book in the app first', inside: 'Already inside', wait: 'Please wait a little', gone: 'No free spot', notin: 'This car is not inside', unsure: 'Camera unsure · {c}%', unsureSub: 'Security must confirm',
     confirm: 'Security confirmed — open', loading: 'Model is loading…', nomodel: 'No camera model', empty: 'Empty lane', model: 'CNN · accuracy {a}%', back: 'Back to the app', err: 'No connection to the server',
     early: '{m} min early', late: '{m} min late', ontime: 'on time', fused: 'camera {r}% → with expected cars {c}%' },
@@ -140,9 +140,9 @@ const money = v => (Math.round((+v || 0) * 100) / 100).toFixed(2).replace('.', l
 const post = async (url, data) => (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })).json();
 
 const CAM = 'gate-' + Math.random().toString(36).slice(2);      // the server lets the last frames of this camera vote together
-const STABLE_SURE = 3, STABLE_UNSURE = 4, EMPTY_TO_RESET = 2, OPEN_MS = 5000, GAP_MS = 300;
+const STABLE_SURE = 3, STABLE_UNSURE = 4, EMPTY_TO_RESET = 2, OPEN_MS = 5000, GAP_MS = 300, READ_MS = 4000;
 let mode = store.get('cu-gate-mode', 'enter');
-let running = false, streak = { label: null, n: 0 }, empty = 0, locked = null, refused = false, closeT = null, pending = null, laneN = null, tuning = false, room = null, taking = false;
+let running = false, streak = { label: null, n: 0 }, empty = 0, locked = null, refused = false, closeT = null, pending = null, laneN = null, readUntil = 0, tuning = false, room = null, taking = false;
 
 document.documentElement.lang = lang;
 $('tTitle').textContent = t('title');
@@ -202,6 +202,7 @@ function showSeen(v) {
 
 /* show what the gate rules (knowledge base) decided */
 function show(g, driver) {
+  readUntil = performance.now() + (g.open ? OPEN_MS : READ_MS);      // time to read it, also when the camera itself sees nothing
   const plate = `<span class="plate">${esc(g.plate || '')}</span>`;
   const why = g.why && g.why.length ? `<div class="why ${g.open ? '' : 'bad'}">${g.why.map(k => `<span>${g.open ? '✓' : '✕'} ${esc(kb(k))}</span>`).join('')}</div>` : '';
   // arrival compared with the promised time: early / on time / late
@@ -269,12 +270,15 @@ async function tick() {
         if (!v.plate) {                                    // empty lane
           streak = { label: null, n: 0 };
           if (++empty >= EMPTY_TO_RESET && locked) { locked = null; if (!$('barrierCard').classList.contains('open')) idle(); }
-          else if (!locked && !pending) idle();
+          else if (!locked && !pending && performance.now() > readUntil) { if (Math.min(v.confidence, v.raw_confidence ?? 1) < .65) status('', t('closer'), t('closerSub')); else idle(); }
         } else if (v.plate !== locked) {                    // a new car: wait until it is seen in a row
           empty = 0;
           streak = streak.label === v.label ? { label: v.label, n: streak.n + 1 } : { label: v.label, n: 1 };
-          if (streak.n >= (v.confidence >= .8 ? STABLE_SURE : STABLE_UNSURE)) await decide(image, v);
-          else if (!pending) status('', t('looking'), `<span class="plate">${esc(v.plate)}</span>`);
+          // an unclear picture of a car nobody expects may be another car: ask for a better view, accuse nobody
+          const unclear = v.confidence < .8 && !(v.expected || []).includes(v.plate);
+          if (streak.n >= (v.confidence >= .8 ? STABLE_SURE : STABLE_UNSURE) && !unclear) await decide(image, v);
+          else if (unclear) { if (!pending && performance.now() > readUntil) status('', t('closer'), t('closerSub')); }
+          else if (!pending && performance.now() > readUntil) status('', t('looking'), `<span class="plate">${esc(v.plate)}</span>`);
         } else empty = 0;
       }
     }

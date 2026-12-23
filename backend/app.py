@@ -965,13 +965,25 @@ def api_dynamic():
     return jsonify({"ok": True})
 
 
+def https_server(host, port, cert, key):
+    """The server for the phones. A phone that disappears in the middle of connecting (screen off, another Wi-Fi)
+    must not keep the others waiting, so the TLS handshake happens in the thread of its own connection and not
+    where new connections are accepted; a silent connection is closed after a minute."""
+    from werkzeug.serving import WSGIRequestHandler, make_server
+
+    class Handler(WSGIRequestHandler):
+        timeout = 60
+    server = make_server(host, port, app, threaded=True, ssl_context=(cert, key), request_handler=Handler)
+    server.socket.do_handshake_on_connect = False
+    return server
+
+
 if __name__ == "__main__":
     # HTTPS on 5443 (phone camera over Wi-Fi) if backend/make_cert.py has made a certificate
     certs = os.path.join(os.path.dirname(__file__), "..", "certs")
     cert, key = os.path.join(certs, "cert.pem"), os.path.join(certs, "key.pem")
     if os.path.exists(cert) and os.path.exists(key):
-        from werkzeug.serving import make_server
-        https = make_server("0.0.0.0", 5443, app, threaded=True, ssl_context=(cert, key))
+        https = https_server("0.0.0.0", 5443, cert, key)
         threading.Thread(target=https.serve_forever, daemon=True).start()
         print("HTTPS on https://<this computer's IP>:5443")
     app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
