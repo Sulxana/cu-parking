@@ -329,7 +329,7 @@ def test_even_an_unreliable_driver_has_fifteen_minutes(c):
 def test_the_server_lives_through_the_time_nobody_looked(c):
     """Nobody has the app open from 10:00 to 15:00: the promise got its spot 15 minutes before its time, and
     the booking ended an hour later; the journal has the real times."""
-    assert ask(c, 1, 60)["ok"]
+    assert ask(c, 1, 40)["ok"]
     T = active("AA-001-AA")[0]["eta_at"]
     jump(c, 5 * 60)
     A.catch_up()                                         # what the server's own clock does every second

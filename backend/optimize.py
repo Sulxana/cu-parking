@@ -61,6 +61,7 @@ hours around them.
 """
 import random
 from functools import lru_cache
+from functools import lru_cache
 
 import numpy as np
 
@@ -132,9 +133,18 @@ def hill_climb(start, forecast, base, free=None):
 
 
 def optimise(forecast, base, restarts=6, seed=1, fixed=None):
+    """See _optimise. The same question has the same answer, so it is remembered (a demo restart is quicker)."""
+    prices, report = _optimise(tuple(map(float, forecast)), tuple(map(float, base)), restarts, seed,
+                               None if fixed is None else tuple(map(bool, fixed)))
+    return list(prices), dict(report)
+
+
+@lru_cache(maxsize=32)
+def _optimise(forecast, base, restarts, seed, fixed):
     """forecast, base: lists for the same hours; fixed: the hours (True/False) that keep their table price,
     whatever it is, because a person typed it in. Returns the prices and a short report: the cost before and
-    after, the steps of the best climb, the load of the yard (0..1) hour by hour before and after, and how many
+    after, the steps of the best climb, the demand as a share of the yard hour by hour before and after (more than
+    1: more cars than spots), and how many
     drivers a day come at another hour ("moved") or do not come ("lost") because of the prices."""
     forecast, base = np.array(forecast, dtype=float), np.array(base, dtype=float)
     rnd = random.Random(seed)
@@ -146,7 +156,7 @@ def optimise(forecast, base, restarts=6, seed=1, fixed=None):
     prices, c, steps = min((hill_climb(s, forecast, base, ~fixed) for s in starts), key=lambda result: result[1])
     switch, _ = choices(forecast, prices, base)
     moved, lost = switch[:, :-1].sum(), switch[:, -1].sum()
-    load = lambda cars: [round(min(d, CAPACITY) / CAPACITY, 2) for d in cars.tolist()]
+    load = lambda cars: [round(d / CAPACITY, 2) for d in cars.tolist()]
     return prices.tolist(), {"cost_before": round(float(cost(table, forecast, base))), "cost_after": round(float(c)),
                              "steps": steps, "restarts": restarts,
                              "load_before": load(forecast), "load_after": load(demand(forecast, prices, base)),

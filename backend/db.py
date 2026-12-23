@@ -56,7 +56,12 @@ CREATE TABLE IF NOT EXISTS tariffs (
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS prices (      -- hourly prices chosen by ML + Optimization
-    day TEXT, hour INTEGER, base REAL, price REAL, forecast REAL, PRIMARY KEY (day, hour));
+    day TEXT, hour INTEGER, base REAL, price REAL,
+    forecast REAL, low INTEGER, high INTEGER,    -- cars in the yard: expected, and the band for 8 days of 10
+    demand REAL,                                 -- cars that would stand here if the yard were endless
+    PRIMARY KEY (day, hour));
+CREATE TABLE IF NOT EXISTS refused (     -- cars for which there was no spot at the time they wanted (hidden demand)
+    day TEXT, plate TEXT, hour INTEGER, PRIMARY KEY (day, plate));
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 """
 
@@ -96,7 +101,7 @@ def reset(conn, now, seed_live=True):
                        "DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS tariffs;"
                        "DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS occupancy;"
                        "DROP TABLE IF EXISTS visits; DROP TABLE IF EXISTS attempts;"
-                       "DROP TABLE IF EXISTS prices; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS cases;"
+                       "DROP TABLE IF EXISTS refused; DROP TABLE IF EXISTS prices; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS cases;"
                        "DROP TABLE IF EXISTS phrases; DROP TABLE IF EXISTS payments; DROP TABLE IF EXISTS calls; DROP TABLE IF EXISTS cars;")
     conn.executescript(SCHEMA)
     for s in build_spots():
@@ -132,7 +137,8 @@ def init(conn, now):
     if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         reset(conn, now)
     conn.executescript(SCHEMA)               # tables that a newer version added; the existing ones stay as they are
-    for table, column in (("bookings", "cash_chosen"), ("tariffs", "manual"), ("visits", "real")):      # keep the demo data
+    for table, column in (("bookings", "cash_chosen"), ("tariffs", "manual"), ("visits", "real"),
+                          ("prices", "low"), ("prices", "high"), ("prices", "demand")):      # keep the demo data
         if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER DEFAULT 0")
             conn.commit()

@@ -484,7 +484,7 @@ def guard_register(conn, now, plate, guest_name, spot_id=None):
     # is only given when the guard chooses it (an official visitor)
     spot_id = spot_id or suggest_spot(conn, allowed_types(user) if user else types_of(conn, invited) if invited else ("regular",))
     if not spot_id:
-        raise ParkingError("lot_full")
+        raise ParkingError("lot_full", refused=plate)
     spot = conn.execute("SELECT * FROM spots WHERE id=?", (spot_id,)).fetchone()
     if not spot:
         raise ParkingError("not_found")

@@ -306,6 +306,8 @@ details>div{padding-bottom:18px;animation:enter .28s var(--ease) both}
 .fc-p.up{color:var(--bad)}.fc-p.down{color:var(--ok)}
 .fc-bar{position:relative;width:100%;max-width:22px;height:110px;border-radius:6px;background:var(--soft);overflow:hidden}
 .fc-bar i{position:absolute;left:0;right:0;bottom:0;border-radius:6px}
+.fc-bar::after{content:"";position:absolute;left:0;right:0;bottom:var(--cap,100%);border-top:2px dashed var(--bad)}
+.cap-line{display:inline-block;width:14px;border-top:2px dashed var(--bad);vertical-align:middle}
 .fc-before{background:color-mix(in srgb,var(--ink) 16%,transparent)}
 .fc-after{background:var(--acc);opacity:.85;left:30%!important;right:30%!important}
 .tgl{white-space:nowrap;flex:none;display:inline-flex;align-items:center;gap:8px;min-height:40px;border:0;background:none;font-weight:600;font-size:13px;color:var(--ink2);cursor:pointer}

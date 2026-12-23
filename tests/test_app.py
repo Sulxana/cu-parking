@@ -175,16 +175,16 @@ def test_assistant_asks_when_unsure_and_learns_from_a_tap(c):
     assert c.post("/api/book", json={"user_id": 2, "spot_id": spot, "eta_min": 10}).get_json()["ok"]
     before = c.get("/api/state?user_id=2").get_json()["my"]
     say = lambda text, **kw: c.post("/api/nlp", json={"user_id": 2, "text": text, **kw}).get_json()
-    r = say("ხიდზე საცობია")                                                  # "a traffic jam on the bridge"
+    r = say("გზაში ბენზინი გამითავდა")                                        # "I ran out of petrol on the way"
     assert r["reply"] == "nlp_ask" and r["confirm"] == "intent" and "late" in [i for i, _ in r["top"]]
     my = c.get("/api/state?user_id=2").get_json()["my"]
     assert (my["status"], my["eta_at"]) == (before["status"], before["eta_at"])
-    r = say("ხიდზე საცობია", intent="late")
+    r = say("გზაში ბენზინი გამითავდა", intent="late")
     assert r["reply"] == "nlp_late" and r["learned"]
-    assert say("საცობია ხიდზე, ვერ ვიძვრი")["reply"] == "nlp_late"             # a similar sentence is clear now
-    assert say("ხიდზე", intent="drop table")["error"] == "bad_input"
+    assert say("ბენზინი გამითავდა")["reply"] == "nlp_late"                             # a similar sentence is clear now
+    assert say("ბენზინი", intent="drop table")["error"] == "bad_input"
     c.post("/api/admin/demo", json={})
-    assert A.parser.lessons == [] and not A.parser.sure("ხიდზე საცობია")
+    assert A.parser.lessons == [] and not A.parser.sure("გზაში ბენზინი გამითავდა")
 
 
 def test_a_lesson_never_breaks_the_basic_phrases():
@@ -221,7 +221,7 @@ def test_nlp_is_safe_with_chat_time_and_negation(c):
     now = A.clock.now()
     from datetime import datetime
     past = datetime.fromtimestamp(now - 2 * 3600).strftime("%H:%M")
-    assert p.slots(f"დამიჯავშნე {past}-ზე", now)["eta"] > 60          # a time already past today means tomorrow
+    assert nlp.slots(f"დამიჯავშნე {past}-ზე", now)["eta"] > 60          # a time already past today means tomorrow
     r = c.post("/api/nlp", json={"user_id": 1, "text": "არ მინდა ღობესთან, სხვაგან დამიჯავშნე"}).get_json()
     assert r["reply"] == "nlp_booked" and not r["params"]["spot"].startswith("D")
     r = c.post("/api/nlp", json={"user_id": 1, "text": "გააუქმე ჯავშანი"}).get_json()
@@ -334,7 +334,7 @@ def test_departure_model_learns_lecture_blocks_and_roles():
     m = A.models.stay
     assert m.mae < m.mae_base                       # better than always saying "the usual stay"
     from datetime import datetime
-    day = datetime.now().replace(hour=8, minute=50, second=0, microsecond=0).timestamp()
+    day = datetime.fromtimestamp(A.clock.now()).replace(hour=8, minute=50, second=0, microsecond=0).timestamp()
     staff, student = np.median(m.pool(day, "staff")), np.median(m.pool(day, "student"))
     assert staff > student + 120                     # a working day vs. one to three lectures
 
@@ -460,7 +460,7 @@ def test_nlp_promise_late_and_leave_by_text(c):
     assert c.post("/api/nlp", json={"user_id": 2, "text": "სად არის ჩემი ადგილი"}).get_json()["reply"] == "nlp_status_promise"
     r = c.post("/api/nlp", json={"user_id": 4, "text": "14:00-მდე ვრჩები"}).get_json()     # Ana is parked
     assert r["reply"] == "nlp_leave"
-    assert nlp.cross_validate()[0] > 0.6                                                  # honest accuracy on unseen phrases
+    assert nlp.cross_validate()[0] > 0.75                                                 # honest accuracy on unseen phrases
 
 
 # ---------------- camera + who is expected (Bayes at the gate) ----------------

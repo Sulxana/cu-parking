@@ -15,18 +15,18 @@ NOW = datetime(2026, 12, 23, 10, 20).timestamp()
     ("ოთხამდე ვრჩები", "23 16:00"), ("ხვალ დილით რვის ნახევარზე", "24 07:30"), ("3:30-ზე მოვალ", "23 15:30"),
     ("ხვალ 03:30-ზე", "24 03:30"), ("I'll leave at three", "23 15:00"), ("11-ზე მოვალ", "23 11:00")])
 def test_a_time_in_words(text, at):
-    assert datetime.fromtimestamp(nlp.Parser.slots(text, NOW)["at"]).strftime("%d %H:%M") == at
+    assert datetime.fromtimestamp(nlp.slots(text, NOW)["at"]).strftime("%d %H:%M") == at
 
 
-@pytest.mark.parametrize("text,eta", [("ათ წუთში მოვალ", 10), ("ოცი წუთით ვაგვიანებ", 20), ("ორმოცდახუთ წუთში", 45),
+@pytest.mark.parametrize("text,eta", [("ათ წუთში მოვალ", 10), ("ოც წუთში ვიქნები", 20), ("ორმოცდახუთ წუთში", 45),
                                       ("ორ საათში წავალ", 120), ("ორ საათს დავრჩები", 120)])
 def test_minutes_in_words(text, eta):
-    assert nlp.Parser.slots(text, NOW)["eta"] == eta
+    assert nlp.slots(text, NOW)["eta"] == eta
 
 
 @pytest.mark.parametrize("text", ["ერთი ადგილი მინდა", "შესასვლელთან ახლოს", "სამხრეთით მინდა", "გამარჯობა"])
 def test_no_time_is_invented(text):
-    assert not {"at", "eta"} & set(nlp.Parser.slots(text, NOW))
+    assert not {"at", "eta"} & set(nlp.slots(text, NOW))
 
 
 S = spots.build_spots()

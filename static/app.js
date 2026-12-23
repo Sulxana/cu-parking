@@ -367,7 +367,7 @@ function progress(m) {
 /* the assistant is on every driver screen: before, during and after a booking */
 function askBox() {
   return `<form class="ask mt12" id="askForm"><input id="ask" autocomplete="off" enterkeyhint="send" placeholder="${t(S.my && ['hold', 'parked', 'promise'].includes(S.my.status) ? 'ask_ph_active' : 'ask_ph')}" aria-label="${t('ask_ph')}"><button type="submit" class="ask-go" aria-label="${t('send')}"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l15-7-5 15-3-6z" fill="currentColor"/></svg></button></form>
-    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${chatText(chat)}${chat.confirm === 'intent' || chat.intent === 'problem' ? '' : `<small>${t(chat.learned ? 'nlp_learned' : 'nlp_intent', { i: t('i_' + chat.intent) })}</small>`}${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}${chat.confirm === 'intent' ? `<div class="grid2 mt8">${[...chat.top.map(x => x[0]).filter(k => k !== 'other' && k !== 'problem').slice(0, 2), 'problem'].map(k => `<button type="button" class="btn sm" data-act="nlp-mean" data-i="${esc(k)}">${t('i_' + k)}</button>`).join('')}<button type="button" class="btn sm ghost" data-act="nlp-no">${t('something_else')}</button></div>` : ''}${chat.reply === 'e_low_balance' ? topupBtn() : ''}${chat.confirm === 'taken' ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="taken-go" data-plate="${esc(chat.params.plate || '')}">${t('taken_go')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}${['promise_alt', 'promise_move'].includes(chat.confirm) && chat.params ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="p-accept" ${chat.confirm === 'promise_move' ? 'data-mv="1" ' : ''}data-t="${chat.params.alt_t}">${t('yes_at', { t: when(chat.params.alt_t) })}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}</div>` : ''}</div>
+    <div data-k="chat">${chat ? `<div class="bubble ${chat.ok ? '' : 'bad'}">${chatText(chat)}${chat.confirm === 'intent' || chat.intent === 'problem' ? '' : `<small>${t(chat.learned ? 'nlp_learned' : 'nlp_intent', { i: t('i_' + chat.intent) })}</small>`}${chat.confirm === 'cancel' ? `<div class="grid2 mt8"><button type="button" class="btn sm" data-act="nlp-yes">${t('yes_cancel')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_keep')}</button></div>` : ''}${chat.confirm === 'intent' ? `<div class="grid2 mt8">${[...chat.top.map(x => x[0]).filter(k => k !== 'other' && k !== 'problem').slice(0, 2), 'problem'].map(k => `<button type="button" class="btn sm" data-act="nlp-mean" data-i="${esc(k)}">${t('i_' + k)}</button>`).join('')}<button type="button" class="btn sm ghost" data-act="nlp-no">${t('something_else')}</button></div>` : ''}${chat.reply === 'e_low_balance' ? topupBtn() : ''}${chat.confirm === 'spot' ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="nlp-spot">${t('yes_spot', { s: esc(chat.params.spot) })}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}${chat.confirm === 'taken' ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="taken-go" data-plate="${esc(chat.params.plate || '')}">${t('taken_go')}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}${['promise_alt', 'promise_move'].includes(chat.confirm) && chat.params ? `<div class="grid2 mt8"><button type="button" class="btn sm acc" data-act="p-accept" ${chat.confirm === 'promise_move' ? 'data-mv="1" ' : ''}data-t="${chat.params.alt_t}">${t('yes_at', { t: when(chat.params.alt_t) })}</button><button type="button" class="btn sm ghost" data-act="nlp-no">${t('no_thanks')}</button></div>` : ''}</div>` : ''}</div>
     <div data-k="call">${S.my_call ? `<div class="callbox mt12"><span>✓ ${t('call_known', { t: hm(S.my_call) })}</span><button type="button" class="btn sm ghost" data-act="call-off">${t('call_off')}</button></div>` : ''}</div>`;
 }
 /* rare problems, small and last on the card: another car on my spot, or anything else -> the guard */
@@ -573,6 +573,10 @@ function estimate(etaMin) {
 function chatText(r) {
   if (r.reply === 'nlp_price') return t('nlp_price', { p: money((r.params || {}).p) });
   const p = { ...(r.params || {}) };
+  for (const k of ['zone', 'want']) if (I18N[lang]['z_' + p[k]]) p[k] = t('z_' + p[k]);
+  for (const k of ['m', ...(r.reply === 'nlp_price_day' ? ['a', 'b'] : [])]) if (p[k] != null) p[k] = money(p[k]);
+  if (r.reply === 'nlp_price_for') p.d = durTxt(p.d);
+  if (r.reply === 'nlp_price_day') return p.a === p.b ? t('nlp_price_day_same', p) : t('nlp_price_day', { ...p, t: when(p.t) });
   if (r.reply === 'nlp_cancel_confirm' && S.my && S.my.status === 'hold') return t(S.my.cancel_cost > 0 ? 'cancel_q' : 'cancel_q_free', { s: S.my.spot_id, m: money(S.my.cancel_cost) });
   for (const k of ['t', 'a', 'alt_t', 'old_t']) if (p[k]) p[k] = when(p[k]);          // times
   for (const k of ['p', 'alt_p']) if (typeof p[k] === 'number') p[k] = pctTxt(p[k]);   // chances
@@ -712,16 +716,20 @@ function guardView() {
 function forecastCard() {
   const rows = S.prices_tomorrow || [], o = S.opt || {};
   if (!rows.length) return '';
-  const maxP = 3, bars = rows.map((r, i) => {
-    const load = Math.min(1, r.forecast / 40), after = (o.load_after || [])[i] ?? load;
-    return `<div class="fc-col" title="${pad(r.hour)}:00"><b class="fc-p ${r.price > r.base ? 'up' : r.price < r.base ? 'down' : ''}">${dec(r.price.toFixed(1))}</b><div class="fc-bar"><i class="fc-before" style="height:${load * 100}%"></i><i class="fc-after" style="height:${after * 100}%"></i></div><span>${r.hour}</span></div>`;
+  // the bars show the demand (it may be more than the yard has); the line is the yard: 40 spots
+  const want = rows.map(r => r.demand || r.forecast), then = rows.map((r, i) => 40 * ((o.load_after || [])[i] ?? want[i] / 40));
+  const top = Math.max(44, ...want, ...then) * 1.04, peak = want.indexOf(Math.max(...want));
+  const bars = rows.map((r, i) => {
+    const load = want[i] / top, after = then[i] / top;
+    return `<div class="fc-col" title="${pad(r.hour)}:00"><b class="fc-p ${r.price > r.base ? 'up' : r.price < r.base ? 'down' : ''}">${dec(r.price.toFixed(1))}</b><div class="fc-bar" style="--cap:${40 / top * 100}%"><i class="fc-before" style="height:${load * 100}%"></i><i class="fc-after" style="height:${after * 100}%"></i></div><span>${r.hour}</span></div>`;
   }).join('');
   return `<div class="card"><div class="between" style="align-items:center"><p class="h3" style="margin:0">${t('fc_title')}</p>
       <button type="button" class="tgl ${S.dynamic ? 'on' : ''}" data-act="dyn" aria-pressed="${S.dynamic}"><span></span>${t('dyn_on')}</button></div>
     <p class="mut" style="margin:4px 0 12px">${t('fc_sub')}</p>
     <div class="fc scroll">${bars}</div>
-    <div class="row mt8" style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mut)"><span><i class="dot" style="background:color-mix(in srgb,var(--ink) 16%,transparent)"></i> ${t('fc_load')} (${t('base_price')})</span><span><i class="dot" style="background:var(--acc)"></i> ${t('fc_load')} (AI)</span><span>₾ ${t('fc_price')}</span></div>
-    <div class="between mid mt12"><p class="mut fine">${t('fc_mae', { m: dec(String(o.mae)), k: o.k, n: o.trained_on })}</p><button type="button" class="btn sm ghost" data-act="recompute">${t('recompute')}</button></div></div>`;
+    <div class="row mt8" style="display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mut)"><span><i class="dot" style="background:color-mix(in srgb,var(--ink) 16%,transparent)"></i> ${t('fc_load')} (${t('base_price')})</span><span><i class="dot" style="background:var(--acc)"></i> ${t('fc_load')} (AI)</span><span><i class="cap-line"></i> ${t('fc_cap')}</span><span>₾ ${t('fc_price')}</span></div>
+    <p class="mt12">${want[peak] > 40 ? t('fc_peak_over', { h: pad(rows[peak].hour), n: Math.round(want[peak]), a: Math.round(then[peak]) }) : t('fc_peak', { h: pad(rows[peak].hour), n: Math.round(rows[peak].forecast), lo: rows[peak].low, hi: rows[peak].high })}</p>
+    <div class="between mid mt8"><p class="mut fine">${o.mae == null ? t('fc_untested') : t('fc_mae', { m: dec(o.mae.toFixed(1)), b: dec(o.mae_base.toFixed(1)), n: o.tested })}</p><button type="button" class="btn sm ghost" data-act="recompute">${t('recompute')}</button></div></div>`;
 }
 /* is the stated chance true? what the system said, next to how often it really happened (simulated days) */
 function calibration(c) {
@@ -771,9 +779,9 @@ function aiCard() {
     ['knowledge', 'forward chaining', a.knowledge && `${esc(a.knowledge.plate || '')} ${a.knowledge.open ? '✓' : '✕'} ${a.knowledge.why.map(k => t('kb_' + k)).join(' · ')}`, t('ai_knowledge_n', { n: a.rules }), a.knowledge],
     ['uncertainty', 'Bayes · Monte Carlo', a.uncertainty ? t('ai_uncertainty_v', { t: when(a.uncertainty.at), p: pctTxt(a.uncertainty.p) }) : h0 && t('ai_uncertainty_h', { s: esc(h0.plate), p: pctTxt(1 - h0.p_noshow) }), t('ai_uncertainty_n'), a.uncertainty],
     ['optimization', 'hill climbing', pr.length && t('ai_optimization_v', { a: num(Math.min(...pr)), b: num(Math.max(...pr)) }), o.steps && t('ai_optimization_n', { a: o.cost_before, b: o.cost_after, s: o.steps })],
-    ['ml', 'k-NN', fresh(a.ml) ? t('ai_ml_seen', { s: a.ml.plate, d: durTxt(a.ml.stay) }) : soon && t('ai_ml_v', { s: soon.id, t: hm(soon.leave) }), t('ai_ml_n', { m: o.stay_mae, b: o.stay_base, l: num(o.mae), r: o.stay_real || 0 }), a.ml],
+    ['ml', 'k-NN', fresh(a.ml) ? t('ai_ml_seen', { s: a.ml.plate, d: durTxt(a.ml.stay) }) : soon && t('ai_ml_v', { s: soon.id, t: hm(soon.leave) }), t('ai_ml_n', { m: o.stay_mae, b: o.stay_base, l: o.mae == null ? '—' : num(o.mae), r: o.stay_real || 0 }), a.ml],
     ['nn', 'CNN · TensorFlow', a.camera && t('ai_nn_v', { s: esc(a.camera.name || a.camera.plate), p: pctTxt(a.camera.p) }), cam.cv_accuracy != null && t('ai_nn_n', { a: Math.round(cam.cv_accuracy * 100), b: Math.round(((cam.cv_scenes || {}).accuracy ?? cam.cv_accuracy) * 100), n: cam.images }), a.camera],
-    ['nlp', 'Naive Bayes', a.nlp && t('ai_nlp_v', { s: esc(a.nlp.text), i: t('i_' + a.nlp.intent), p: pctTxt(a.nlp.p) }), o.nlp_acc != null && t('ai_nlp_n', { a: Math.round(o.nlp_acc * 100), n: o.nlp_n, s: Math.round(o.nlp_acts * 100) }), a.nlp],
+    ['nlp', 'logistic regression', a.nlp && t('ai_nlp_v', { s: esc(a.nlp.text), i: t('i_' + a.nlp.intent), p: pctTxt(a.nlp.p) }), o.nlp_acc != null && t('ai_nlp_n', { a: Math.round(o.nlp_acc * 100), n: o.nlp_n, s: Math.round(o.nlp_acts * 100) }), a.nlp],
   ];
   return `<div class="card wide"><p class="h3 tight">${t('ai_title')}</p><p class="mut fine">${t('ai_sub')}</p>
     <ol class="ai7">${rows.map(([k, how, live, more, x]) => `<li class="${fresh(x) ? 'fresh' : ''}"><div class="between mid"><b>${t('ai_' + k)}</b><span class="badge">${how}</span></div>
@@ -1116,6 +1124,7 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'leave') { const j = await api('/api/leave', { user_id: userId, in: +b.dataset.in }); if (j.ok) toast(t('leave_done', { t: hm(j.result.leave_at) })); }
   else if (a === 'nlp-yes') { const j = await api('/api/cancel', { user_id: userId }); chat = j.ok ? { ...chat, confirm: null, reply: 'nlp_cancelled' } : null; }
   else if (a === 'nlp-no') chat = { ...chat, confirm: null, reply: chat.confirm === 'intent' ? 'nlp_unknown' : 'nlp_kept' };
+  else if (a === 'nlp-spot') { const j = await api('/api/book', { user_id: userId, spot_id: chat.params.spot, eta: chat.params.eta }); chat = j.ok ? { ok: true, intent: 'book', reply: 'nlp_booked', params: chat.params } : null; }
   else if (a === 'nlp-mean') return ask(chat.text, b.dataset.i);
   else if (a === 'taken' || a === 'taken-x') { takenOpen = a === 'taken'; render(true); if (takenOpen) $('tkPlate').focus(); return; }
   else if (a === 'taken-go') {

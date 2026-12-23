@@ -40,8 +40,8 @@ def c():
     test left a trace (refused requests leave none, which is exactly what the tests check)."""
     client = A.app.test_client()
     if not math.isfinite(A.clock.now()) or not math.isfinite(A.clock.speed):    # a test poisoned the clock (a real bug):
-        from datetime import datetime                                           # heal it so later tests are not hit
-        A.clock.restore(datetime.now().replace(hour=9, minute=50, second=0, microsecond=0).timestamp(), 1)
+        from conftest import FixedDay                                           # heal it so later tests are not hit
+        A.clock.restore(FixedDay.now().replace(hour=9, minute=50, second=0, microsecond=0).timestamp(), 1)
     if not _baseline or _signature() != _baseline["sig"]:
         client.post("/api/admin/reset", json={})
         client.post("/api/admin/clock", json={"speed": 1})
