@@ -57,22 +57,20 @@ def no_show_probability(p_show, minutes_since_booking, eta_minutes):
     return p0 / (p0 + (1 - p0) * not_yet)
 
 
-SILENT_IF_COMING, SILENT_IF_NOT = 0.35, 0.85     # assumptions, until there are real answers to count
-
-
-def after_silence(p_noshow):
-    """Bayes' rule once more: we asked "are you still coming?" and there was no answer. Silence is
-    evidence, not proof: some drivers who are on their way do not look at the phone either."""
-    a, b = p_noshow * SILENT_IF_NOT, (1 - p_noshow) * SILENT_IF_COMING
-    return a / (a + b)
-
-
 def release_minute(p_show, eta_minutes, threshold=0.9, limit=60):
     """First minute after the booking at which a no-show is at least `threshold` likely (or None)."""
     for m in range(limit + 1):
         if no_show_probability(p_show, m, eta_minutes) >= threshold:
             return m
     return None
+
+
+def kept_minutes(p_show, eta_minutes, threshold=0.9, limit=60, wait=15):
+    """How long after the booking a spot stays with its driver, whoever is waiting for it: at least `wait`
+    minutes past the time they gave (the time we ask of them when our promise is late), and until a no-show is
+    `threshold` likely. A driver at the wheel cannot answer a question, so silence plays no part in it."""
+    late = release_minute(p_show, eta_minutes, threshold, limit)
+    return min(limit, max(limit if late is None else late, (eta_minutes if eta_minutes is not None else DEFAULT_ETA) + wait))
 
 
 def sample_arrival_minutes(rng, n, now_min, eta_minutes):
@@ -128,7 +126,24 @@ def unknown_share(rate, known, hour, now):
     return max(0.0, 1 - k / usual) if usual > 0 else 1.0
 
 
-def availability(world, now, my_types, times, seed=0, n=400, wait_min=5, lead_min=15, extra=None):
+CORRECTION = (0.694, 0.612, -0.488)      # learned by calibrate.py from 4980 stated chances in 56 simulated days
+MEASURED_H = 16                          # how far ahead they were stated; further away the correction stays the same
+
+
+def corrected(p, lead_min):
+    """The sampled chance, made true (calibration). The imagined futures are too sure of themselves, most of all
+    about tomorrow: they know the usual day, and the real one is never quite usual. In simulated days "92%, for
+    tomorrow" came true in only 66 of 100 cases. Logistic regression on what was said and what then happened
+    (Platt scaling) learns the way back:
+        logit P(true) = a + b * logit(p) + c * ln(1 + hours ahead)
+    The order of the chances does not change; 0% and 100% are never said."""
+    a, b, c = CORRECTION
+    p = min(.995, max(.005, p))
+    z = a + b * math.log(p / (1 - p)) + c * math.log(1 + min(MEASURED_H, max(0.0, lead_min / 60)))
+    return 1 / (1 + math.exp(-z))
+
+
+def availability(world, now, my_types, times, seed=0, n=400, wait_min=5, lead_min=15, extra=None, raw=False):
     """P(a spot this driver may use is free by T + wait) for every T in `times`.
 
     The future is uncertain in many ways at once, so instead of a formula we
@@ -150,7 +165,8 @@ def availability(world, now, my_types, times, seed=0, n=400, wait_min=5, lead_mi
            rate(ts) per minute, walkin_stay(rng, ts, n) in minutes,
            known [(arrival, P(comes))]: the promised and booked drivers, see unknown_share.
     extra: one more promise (same tuple) treated as given last; its own success is the last number.
-    Returns {"p": [P for each T], "promises": [share of futures in which each promise is kept]}.
+    raw: the plain shares, without the correction (only to learn it).
+    Returns {"p": [P for each T], "promises": [the chance that each promise is kept]}.
     """
     import heapq
     lead, wait = lead_min * 60, wait_min * 60
@@ -214,4 +230,5 @@ def availability(world, now, my_types, times, seed=0, n=400, wait_min=5, lead_mi
             start = max(best[0], claim)
             # a promised driver who does not come: the spot is released about 25 min after T
             heapq.heapreplace(best, max(start, arrive[f]) + stay[f] if comes[f] else start + 40 * 60)
-    return {"p": [h / n for h in hits], "promises": [k / n for k in kept]}
+    fix = (lambda share, T: share) if raw else (lambda share, T: corrected(share, (T - now) / 60))
+    return {"p": [fix(h / n, T) for h, T in zip(hits, times)], "promises": [fix(k / n, p[0]) for k, p in zip(kept, promises)]}

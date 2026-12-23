@@ -104,7 +104,9 @@ def junk_params():
 ENDPOINTS = ["/api/nlp", "/api/book", "/api/cancel", "/api/promise/quote", "/api/promise", "/api/promise/move",
              "/api/eta", "/api/leave", "/api/gate/enter", "/api/gate/exit", "/api/camera", "/api/topup",
              "/api/guard/register", "/api/admin/clock", "/api/admin/spot", "/api/admin/tariffs",
-             "/api/admin/dynamic", "/api/admin/live", "/api/admin/sim"]
+             "/api/admin/dynamic", "/api/admin/live", "/api/admin/sim", "/api/problem", "/api/guard/solved",
+             "/api/admin/driver", "/api/admin/driver/remove", "/api/admin/car", "/api/admin/car/remove",
+             "/api/admin/guest", "/api/admin/guest/cancel"]
 # endpoints for which an empty body is a legitimate request (every field is optional)
 ALLOW_EMPTY = {"/api/admin/dynamic", "/api/admin/live", "/api/admin/sim", "/api/admin/clock",
                "/api/admin/tariffs", "/api/nlp"}

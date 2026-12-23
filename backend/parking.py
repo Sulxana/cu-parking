@@ -34,6 +34,7 @@ MIN_BALANCE = 2.0          # GEL needed to book a paid spot, even when holding i
 LEAD_MIN = 15              # a promise gets its spot this many minutes before the arrival time
 EARLY_MIN = 120            # a driver may come this much before the promised time and still use the promise
 CAMERA_THRESHOLD = 0.8
+LEARN_MIN = 5              # a shorter visit (a wrong turn, a drop-off) teaches nothing about how long people stay
 
 
 class ParkingError(Exception):
@@ -52,7 +53,8 @@ def dynamic_on(conn):
 
 
 def price_at(conn):
-    """Hourly parking price at a moment: the optimised price if dynamic pricing is on, else the table."""
+    """Hourly parking price at a moment: the optimised price if dynamic pricing is on, else the table.
+    A price that the administrator typed in wins over the optimised one (recompute() never changes those hours)."""
     table = tariffs(conn)
     dyn = {}
     if dynamic_on(conn):
@@ -91,6 +93,31 @@ def allowed_types(user):
     return [t for t in ("regular", "vip", "staff", "disabled") if can_use(user, {"type": t})]
 
 
+GUEST = {"role": "guest", "disabled": 0}      # rules R1, R3: a guest may use VIP and regular spots
+
+
+def types_of(conn, b):
+    """Spot types for this booking or promise: the driver's own, or a guest's if the administrator invited them."""
+    user = conn.execute("SELECT * FROM users WHERE id=?", (b["user_id"],)).fetchone()
+    return allowed_types(user or (GUEST if b["created_by"] == "admin" else {"role": "student", "disabled": 0}))
+
+
+def owner(conn, plate):
+    """The registered driver of this car (the one they usually drive, or another car of theirs)."""
+    return conn.execute("SELECT * FROM users WHERE plate=? OR id=(SELECT user_id FROM cars WHERE plate=?)", (plate, plate)).fetchone()
+
+
+def use_car(conn, now, plate):
+    """A driver came with their other car: from now on it is the car in use, and their booking is for it."""
+    r = conn.execute("SELECT u.* FROM cars c JOIN users u ON u.id=c.user_id WHERE c.plate=?", (plate,)).fetchone()
+    if not r:
+        return
+    conn.execute("UPDATE cars SET plate=? WHERE plate=?", (r["plate"], plate))
+    conn.execute("UPDATE users SET plate=? WHERE id=?", (plate, r["id"]))
+    conn.execute("UPDATE bookings SET plate=? WHERE user_id=? AND status IN ('hold','promise')", (plate, r["id"]))
+    log(conn, now, "other_car", plate=plate, name=r["name"])
+
+
 def balance_needed(price, lot_load):
     """What a driver must have to book a paid spot: the price of the longest possible hold (60 minutes)."""
     return max(MIN_BALANCE, math.ceil(pricing.hold_cost(price * pricing.hold_pct(lot_load), pricing.MAX_HOLD_MIN) * 100 - 1e-6) / 100)
@@ -114,13 +141,15 @@ def cancel_cost(b, now):
 
 
 def expire_holds(conn, now):
-    """Cancel holds older than 60 minutes and charge the full hour of holding."""
+    """Cancel holds older than 60 minutes and charge the full hour of holding (an invited guest's spot is free and
+    waits until an hour after the time of the invitation)."""
     limit = now - pricing.MAX_HOLD_MIN * 60
-    for b in conn.execute("SELECT * FROM bookings WHERE status='hold' AND created_at<=?", (limit,)).fetchall():
+    for b in conn.execute("SELECT *, CASE WHEN created_by='admin' THEN MAX(created_at, eta_at) ELSE created_at END AS since "
+                          "FROM bookings WHERE status='hold' AND since<=?", (limit,)).fetchall():
         cost = _charge(conn, b, 0.0 if b["free"] else pricing.hold_cost(b["base_rate"], pricing.MAX_HOLD_MIN))
         conn.execute("UPDATE bookings SET status='expired', hold_cost=?, left_at=? WHERE id=?",
-                     (cost, b["created_at"] + pricing.MAX_HOLD_MIN * 60, b["id"]))
-        log(conn, now, "expired", spot=b["spot_id"], plate=b["plate"], cost=round(cost, 2))
+                     (cost, b["since"] + pricing.MAX_HOLD_MIN * 60, b["id"]))
+        log(conn, b["since"] + pricing.MAX_HOLD_MIN * 60, "expired", spot=b["spot_id"], plate=b["plate"], cost=round(cost, 2))
     conn.commit()
 
 
@@ -175,12 +204,15 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
     if confidence is not None and not 0 <= confidence <= 1:      # a broken reading (NaN) is no reading
         confidence = 0.0
     inside = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone()
-    b = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='hold'", (plate,)).fetchone()
-    promise = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='promise'", (plate,)).fetchone()
+    # a driver's other car is as good as the one they booked with
+    other = conn.execute("SELECT user_id FROM cars WHERE plate=?", (plate,)).fetchone()
+    other = other["user_id"] if other else None
+    b = conn.execute("SELECT * FROM bookings WHERE (plate=? OR user_id=?) AND status='hold'", (plate, other)).fetchone()
+    promise = conn.execute("SELECT * FROM bookings WHERE (plate=? OR user_id=?) AND status='promise'", (plate, other)).fetchone()
     # a late driver whose held spot was handed to a waiting promise in the last 3 hours; only while that is
     # the car's latest booking, so the right to enter without a new booking is used once
     last = None if (inside or b or promise) else conn.execute(
-        "SELECT * FROM bookings WHERE plate=? AND created_by != 'history' ORDER BY id DESC LIMIT 1", (plate,)).fetchone()
+        "SELECT * FROM bookings WHERE (plate=? OR user_id=?) AND created_by != 'history' ORDER BY id DESC LIMIT 1", (plate, other)).fetchone()
     released = last if last and last["status"] == "released" and last["released_at"] >= now - 3 * 3600 else None
     re_spot = None
     if released:
@@ -192,6 +224,8 @@ def gate_enter(conn, now, plate, confidence=None, confirmed=False):
     proof = [r for _, r, _ in kb.why("open_gate")] if ok else kb.why_not("open_gate")
     if inside:
         return {"open": False, "reason": "already_inside", "spot": inside["spot_id"], "why": proof}
+    if ok and other:
+        use_car(conn, now, plate)
     if early and ok:                      # rule G8: came early and a spot is to spare -> it is theirs from now on
         give_spot(conn, now, promise, early)
         b = conn.execute("SELECT * FROM bookings WHERE id=?", (promise["id"],)).fetchone()
@@ -373,6 +407,9 @@ def gate_exit(conn, now, plate, pay=None, amount=None, quote=False):
     bl["park_cost"] = 0.0 if bl["free"] else max(0.0, bl["total"] - bl["hold_cost"])
     conn.execute("UPDATE bookings SET status='done', left_at=?, park_cost=? WHERE id=?", (now, bl["park_cost"], b["id"]))
     method = "free" if bl["free"] else paid_by(conn, b["id"]) or ("sim" if pay == "sim" else "free")
+    if pay != "sim" and now - b["arrived_at"] >= LEARN_MIN * 60:      # one more example for the stay model (ml.StayModel)
+        conn.execute("INSERT INTO visits (arrive_ts, leave_ts, weekday, role, user_id, exam, rain, real) VALUES (?,?,?,?,?,1,0,1)",
+                     (b["arrived_at"], now, datetime.fromtimestamp(b["arrived_at"]).weekday(), b["role"] or "student", b["user_id"]))
     log(conn, now, "exited", spot=b["spot_id"], plate=plate, total=bl["total"])
     conn.commit()
     return _receipt(b, bl, open=True, method=method, left_at=now, booth=method == "cash",
@@ -401,7 +438,7 @@ def give_spot(conn, now, b, spot_id):
     """The promise gets its spot: from now on it is a normal booking (hold) with the normal rules."""
     spot = conn.execute("SELECT * FROM spots WHERE id=?", (spot_id,)).fetchone()
     user = conn.execute("SELECT * FROM users WHERE id=?", (b["user_id"],)).fetchone()
-    free = bool(user and spot["type"] == "vip" and can_use(user, spot))
+    free = b["created_by"] == "admin" or bool(user and spot["type"] == "vip" and can_use(user, spot))      # invited: free anywhere
     base = 0.0 if free else price_at(conn)(now) * pricing.hold_pct(load(conn))
     conn.execute("UPDATE bookings SET status='hold', spot_id=?, created_at=?, converted_at=?, base_rate=?, free=? WHERE id=?",
                  (spot_id, now, now, base, int(free), b["id"]))
@@ -415,15 +452,11 @@ def early_spot(conn, now, promise):
     time it is another visit (today, with a promise for tomorrow): the promise is not used up."""
     if promise["eta_at"] - now > EARLY_MIN * 60:
         return None
-
-    def types(b):
-        user = conn.execute("SELECT * FROM users WHERE id=?", (b["user_id"],)).fetchone()
-        return allowed_types(user) if user else ("regular",)
     kept = set()
     for other in conn.execute("SELECT * FROM bookings WHERE status='promise' AND id!=? AND eta_at<=? ORDER BY eta_at, id",
                               (promise["id"], promise["eta_at"])).fetchall():
-        kept |= {r["spot"] for r in rank_spots(conn, types(other), limit=1, fits=lambda s: s["id"] not in kept)}
-    mine = rank_spots(conn, types(promise), limit=1, fits=lambda s: s["id"] not in kept)
+        kept |= {r["spot"] for r in rank_spots(conn, types_of(conn, other), limit=1, fits=lambda s: s["id"] not in kept)}
+    mine = rank_spots(conn, types_of(conn, promise), limit=1, fits=lambda s: s["id"] not in kept)
     return mine[0]["spot"] if mine else None
 
 
@@ -432,17 +465,24 @@ def guard_register(conn, now, plate, guest_name, spot_id=None):
 
     If the plate belongs to a registered driver (their phone is dead), the
     booking is theirs and is paid from their balance; otherwise it is a
-    guest who pays the guard in cash when leaving (VIP spots are free for guests).
+    guest who pays the guard in cash when leaving (VIP spots are free for guests, and an invited guest never pays).
     """
     plate = plate.strip().upper()
-    active = conn.execute("SELECT * FROM bookings WHERE plate=? AND status IN ('hold','parked')", (plate,)).fetchone()
+    user = owner(conn, plate)
+    active = conn.execute("SELECT * FROM bookings WHERE plate=? AND status IN ('hold','parked') OR user_id=? AND status='hold'",
+                          (plate, user["id"] if user else None)).fetchone()
     if active:
         raise ParkingError("plate_active", spot=active["spot_id"], status=active["status"])
-    user = conn.execute("SELECT * FROM users WHERE plate=?", (plate,)).fetchone()
+    if user and conn.execute("SELECT 1 FROM bookings WHERE user_id=? AND status='parked'", (user["id"],)).fetchone():
+        user = None                              # their first car is inside: the second one pays like any other car
+    invited = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='promise' AND created_by='admin'", (plate,)).fetchone()
+    if invited:
+        guest_name = guest_name or invited["guest_name"]
+    if user:
+        use_car(conn, now, plate)
     # a driver's own kind of spot comes first; a guest gets the best regular one and pays. A free VIP spot
     # is only given when the guard chooses it (an official visitor)
-    spot_id = spot_id or (suggest_spot(conn, allowed_types(user)) if user
-                          else suggest_spot(conn, ("regular",)))
+    spot_id = spot_id or suggest_spot(conn, allowed_types(user) if user else types_of(conn, invited) if invited else ("regular",))
     if not spot_id:
         raise ParkingError("lot_full")
     spot = conn.execute("SELECT * FROM spots WHERE id=?", (spot_id,)).fetchone()
@@ -450,10 +490,11 @@ def guard_register(conn, now, plate, guest_name, spot_id=None):
         raise ParkingError("not_found")
     if conn.execute("SELECT 1 FROM bookings WHERE spot_id=? AND status IN ('hold','parked')", (spot_id,)).fetchone():
         raise ParkingError("spot_busy")
-    free = spot["type"] == "vip"
+    free = spot["type"] == "vip" or bool(invited)
     kind = "no_phone" if user else "guest"
     # a driver with a promise whose phone died: the guard's entry replaces the promise (no charge)
-    conn.execute("UPDATE bookings SET status='cancelled', left_at=? WHERE plate=? AND status='promise'", (now, plate))
+    conn.execute("UPDATE bookings SET status='cancelled', left_at=? WHERE (plate=? OR user_id=?) AND status='promise'",
+                 (now, plate, user["id"] if user else None))
     conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, base_rate,"
                  " arrived_at, guest_name, free, role, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                  (user["id"] if user else None, plate, spot_id, "guard", "parked", now, 0, now,
@@ -466,8 +507,9 @@ def guard_register(conn, now, plate, guest_name, spot_id=None):
 
 def suggest_for(conn, plate):
     """The spot a car without a booking would get if the guard lets it in now (None: nothing is free)."""
-    user = conn.execute("SELECT * FROM users WHERE plate=?", (plate,)).fetchone()
-    return suggest_spot(conn, allowed_types(user)) if user else suggest_spot(conn, ("regular",))
+    user = owner(conn, plate)
+    invited = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='promise' AND created_by='admin'", (plate,)).fetchone()
+    return suggest_spot(conn, allowed_types(user) if user else types_of(conn, invited) if invited else ("regular",))
 
 
 # letters of the Georgian keyboard and Cyrillic look-alikes: the guard may forget to switch the layout

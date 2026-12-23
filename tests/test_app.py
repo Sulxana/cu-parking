@@ -382,8 +382,8 @@ def test_waiting_promise_takes_a_late_no_show_spot(c):
     insert_promise(now + 10 * 60)                           # Nino's promise is due (assigned 15 min before)
     s = c.get("/api/state?role=admin&user_id=2").get_json()
     assert s["my"]["status"] == "promise" and s["holds"][0]["asked"]       # first Luka is asked "are you still coming?"
-    assert c.get("/api/state?user_id=6").get_json()["my"]["answer_by"] > now
-    c.post("/api/admin/clock", json={"jump": 6})                             # ...and he does not answer
+    assert c.get("/api/state?user_id=6").get_json()["my"]["kept_until"] > now
+    c.post("/api/admin/clock", json={"jump": 6})                             # ...he is far past his own time + 15 minutes
     s = c.get("/api/state?role=admin&user_id=2").get_json()
     assert s["my"]["status"] == "hold" and s["my"]["spot_id"] == spot
     luka = A.conn.execute("SELECT status, hold_cost FROM bookings WHERE user_id=6 ORDER BY id DESC LIMIT 1").fetchone()
@@ -405,12 +405,6 @@ def test_a_drivers_phone_gets_no_data_about_others(c):
     q = c.post("/api/promise/quote", json={"user_id": 2, "hhmm": "11:00"}).get_json()["result"]
     assert set(q["why"]["noshow"]) == {"p"}
     assert "plate" in c.get("/api/state?role=guard").get_json()["spots"][0]
-
-
-def test_silence_raises_the_no_show_chance():
-    import uncertainty
-    assert uncertainty.after_silence(.88) == pytest.approx(.947, abs=.001)
-    assert uncertainty.after_silence(0) == 0 and uncertainty.after_silence(1) == 1
 
 
 def test_failed_promise_is_compensated(c):
@@ -448,6 +442,7 @@ def test_knowledge_explains_a_refused_promise():
     ok, kb = knowledge.decide_promise(False, True, True, True, True)
     assert not ok and kb.why_not("can_promise") == ["chance_high_enough"]
     assert not knowledge.decide_release(True, False, True, was_asked=False)[0]     # never without asking first
+    assert not knowledge.decide_release(True, False, True, True, waited=False)[0]        # nor before their time + 15 min
     ok, kb = knowledge.decide_release(True, False, True, was_asked=True)
     assert ok and [r for _, r, _ in kb.why("release_held_spot")] == ["P3"]
 

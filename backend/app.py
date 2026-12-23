@@ -15,6 +15,7 @@ import db
 import disputes
 import make_cert
 import parking
+import people
 import pricing
 import ml
 import knowledge
@@ -75,13 +76,15 @@ def recompute():
     parser.load([(r["text"], r["intent"]) for r in conn.execute("SELECT * FROM phrases ORDER BY ts")])
     table = parking.tariffs(conn)
     today = datetime.fromtimestamp(clock.now()).replace(hour=0, minute=0, second=0, microsecond=0)
-    conn.execute("DELETE FROM prices")
+    # the hours of today that are over keep the price they had: cars that are inside have already used them
+    conn.execute("DELETE FROM prices WHERE NOT (day=? AND hour<?)", (today.strftime("%Y-%m-%d"), datetime.fromtimestamp(clock.now()).hour))
     for day in (today, today + timedelta(days=1)):
         fc = forecaster.day(day)
+        typed = [bool((pricing.tariff_row(table, f["hour"]) or {}).get("manual")) for f in fc]      # typed in by the administrator: untouched
         base = [pricing.park_price(table, day.replace(hour=f["hour"]).timestamp()) for f in fc]
-        prices, report = optimize.optimise([f["busy"] for f in fc], base)
+        prices, report = optimize.optimise([f["busy"] for f in fc], base, fixed=typed)
         for f, b, p in zip(fc, base, prices):
-            conn.execute("INSERT INTO prices VALUES (?,?,?,?,?)", (day.strftime("%Y-%m-%d"), f["hour"], b, p, f["busy"]))
+            conn.execute("INSERT OR IGNORE INTO prices VALUES (?,?,?,?,?)", (day.strftime("%Y-%m-%d"), f["hour"], b, p, f["busy"]))
         if day != today:
             opt_report = {**report, "day": day.strftime("%Y-%m-%d"), "mae": round(forecaster.mae, 2),
                           "trained_on": forecaster.n, "k": ml.K,
@@ -126,7 +129,7 @@ def keep_simulation():
         conn.commit()
 
 
-if "calibration" not in (SIM["result"] or {}) and __name__ == "__main__":
+if "corrected" not in (SIM["result"] or {}) and __name__ == "__main__":
     # wait until TensorFlow has loaded before spending the CPU on the simulation
     threading.Timer(25, lambda: start_with_lock()).start()
 
@@ -218,7 +221,9 @@ def at_gate(kind, result, by):
     if result.get("why"):
         ai_did("knowledge", why=result["why"], open=bool(result.get("open")), kind=kind, plate=result.get("plate"))
     _lane_n += 1
-    u = conn.execute("SELECT name FROM users WHERE plate=?", (result.get("plate"),)).fetchone()
+    u = parking.owner(conn, result.get("plate"))
+    if not u and not result.get("guest"):                   # a guest the administrator invited
+        u = conn.execute("SELECT guest_name AS name FROM bookings WHERE plate=? AND created_by='admin' ORDER BY id DESC LIMIT 1", (result.get("plate"),)).fetchone()
     lanes[kind] = {**result, "kind": kind, "n": _lane_n, "at": clock.now(), "real": time.time(), "by": by,
                    "name": u["name"] if u else result.get("guest")}
     return result
@@ -231,19 +236,52 @@ def lane_waits(plate=None):
 
 
 def clear_lanes():
+    global _seen_until
+    _seen_until = clock.now()                  # another day begins: nothing to catch up with
     lanes.update(enter={}, exit={})
     ai_last.clear()
     search.last = None
 
 
+_seen_until = clock.now()  # the moment up to which the yard is up to date
+MAX_STEPS = 240            # a jump of a whole day is made in steps of 6 minutes, a short one minute by minute
+
+
 def catch_up():
     """Bring the yard up to date before anybody looks at it or acts on it; returns the time. Everything that
-    happens by itself happens here, so it does not matter which screen (or only the gate camera) is open."""
+    happens by itself happens here. After a gap (the presenter jumped an hour ahead, the laptop slept) the time
+    in between is lived through step by step, so a promise for 11:00 gets its spot at 10:45 and not at 15:00."""
+    global _seen_until
     now = clock.now()
-    parking.expire_holds(conn, now)           # holds older than an hour end
-    promises.live_yard(conn, now, models, {lanes["exit"].get("plate")} if lane_waits() else ())     # demo: anonymous cars leave at their simulated time
-    promises.tick(conn, now, models)          # promises get their spots / are watched / fail
+    step = max(60.0, (now - _seen_until) / MAX_STEPS)
+    while _seen_until + step < now:
+        _seen_until += step
+        live_until(_seen_until)
+    _seen_until = now
+    live_until(now)
     return now
+
+
+def live_until(ts):
+    parking.expire_holds(conn, ts)           # holds older than an hour end
+    promises.live_yard(conn, ts, models, {lanes["exit"].get("plate")} if lane_waits() else ())     # demo: anonymous cars leave at their simulated time
+    promises.tick(conn, ts, models)          # promises get their spots / are watched / fail
+
+
+HEARTBEAT_S = 1.0          # real seconds
+
+
+def heartbeat():
+    """The server's own clock: promises get their spots and bookings end on time even if no phone, guard
+    screen or camera is open. Started with the server, not by the tests."""
+    while True:
+        time.sleep(HEARTBEAT_S)
+        try:
+            with lock:
+                catch_up()
+                save_clock()
+        except Exception as e:                       # one bad second must not stop the clock
+            print("Clock:", repr(e))
 
 
 def state(user_id, role="admin"):
@@ -282,7 +320,7 @@ def state(user_id, role="admin"):
                 my["foot"] = search.walk_from(spot_dicts(), r["spot_id"], set(active))[1]     # A*: my spot -> the building
                 # "are you still coming?": the question stands while a promise waits
                 if r["asked_at"] is not None and conn.execute("SELECT 1 FROM bookings WHERE status='promise'").fetchone():
-                    my["answer_by"] = r["asked_at"] + promises.ANSWER_MIN * 60
+                    my["kept_until"] = promises.kept_until(conn, r)
             elif r["status"] == "parked":
                 my["live_minutes"] = int((now - r["arrived_at"]) / 60)
                 price_fn = parking.booking_price(conn, r)
@@ -308,7 +346,7 @@ def state(user_id, role="admin"):
         "SELECT plate, spot_id, eta_at, arrived_at, created_by, guest_name FROM bookings "
         "WHERE arrived_at IS NOT NULL AND arrived_at>=? ORDER BY arrived_at DESC LIMIT 15", (d0,))]
     events = [{"ts": r["ts"], "kind": r["kind"], **json.loads(r["data"])}
-              for r in conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 25")]
+              for r in conn.execute("SELECT * FROM events ORDER BY ts DESC, id DESC LIMIT 25")]
     # Uncertainty: reliability of each driver and no-show chance of each active booking
     rel = {}
     for u in conn.execute("SELECT id FROM users"):
@@ -335,7 +373,7 @@ def state(user_id, role="admin"):
               "parked": sum(s["status"] == "parked" for s in spots)}
     # promises: the waiting ones (with their current chance) and the predicted departures of parked cars
     names = {u["id"]: u["name"] for u in conn.execute("SELECT id, name FROM users")}
-    plist = [{"plate": b["plate"], "name": names.get(b["user_id"]), "t": b["eta_at"], "p": b["p_accept"],
+    plist = [{"id": b["id"], "plate": b["plate"], "name": names.get(b["user_id"]) or b["guest_name"], "invited": b["created_by"] == "admin", "t": b["eta_at"], "p": b["p_accept"],
               "risk": b["risk"], "status": b["status"], "spot": b["spot_id"], "made": b["promised_at"]}
              for b in conn.execute("SELECT * FROM bookings WHERE kind='promise' AND (status='promise' OR "
                                    "(status IN ('hold','parked','failed','done') AND promised_at>=?)) ORDER BY eta_at",
@@ -357,12 +395,13 @@ def state(user_id, role="admin"):
             "hold_rate": price * pricing.hold_pct(load), "hold_pct": pricing.hold_pct(load),
             "spots": spots, "tariffs": tariffs, "my": my, "counts": counts,
             "revenue": revenue, "arrivals": arrivals, "events": events,
-            "users": [{**dict(r), "reliability": rel[r["id"]], "usual_stay": models.usual.get(r["id"])}
+            "users": [{**dict(r), "cars": [x["plate"] for x in conn.execute("SELECT plate FROM cars WHERE user_id=? ORDER BY plate", (r["id"],))], "reliability": rel[r["id"]], "usual_stay": models.usual.get(r["id"])}
                       for r in conn.execute("SELECT * FROM users")],
             "holds": holds, "expected_arrivals": sum(1 - h["p_noshow"] for h in holds),
-            "dynamic": parking.dynamic_on(conn), "live": promises.live_on(conn), "hint": hint, "opt": opt_report,
+            "dynamic": parking.dynamic_on(conn), "live": promises.live_on(conn), "hint": hint, "opt": {**opt_report, "stay_real": models.real},
             "prices_today": [r for r in price_rows if r["day"] == today_key],
             "prices_tomorrow": [r for r in price_rows if r["day"] != today_key],
+            "calls": open_calls(), "my_call": (conn.execute("SELECT ts FROM calls WHERE user_id=? AND closed_at IS NULL", (user_id,)).fetchone() or [None])[0],
             "cases": disputes.cases(conn), "ai": ai_card() if role in ("guard", "admin") else None,
             "parked_list": [{**{k: r[k] for k in ("plate", "spot_id", "arrived_at", "created_by", "guest_name")},
                              "name": names.get(r["user_id"]) or r["guest_name"], "app_user": r["user_id"] is not None,
@@ -388,7 +427,7 @@ def driver_view(s, user_id):
     """Data minimisation: a driver's phone never receives whose car stands where, other drivers'
     reliability, balances, promises or the journal, so it cannot show (or leak) them. The names stay
     only because the demo switches between drivers without a login."""
-    hidden = ("promises", "events", "holds", "arrivals", "parked_list", "revenue", "opt", "expected_arrivals", "cases",
+    hidden = ("promises", "events", "holds", "arrivals", "parked_list", "revenue", "opt", "expected_arrivals", "cases", "calls",
               "lanes", "moves", "cash", "ai")
     s = {k: v for k, v in s.items() if k not in hidden}
     s["spots"] = [{k: v for k, v in x.items() if k not in ("plate", "leave_declared")} for x in s["spots"]]
@@ -459,7 +498,8 @@ def api_nlp():
     text, uid = b.get("text") or "", user_of(b, 0, 0)
     if not isinstance(text, str):
         raise parking.ParkingError("bad_input", field="text")
-    text = text.strip()[:200]
+    said = text.strip()[:200]
+    text = parser.georgian(said)                     # "dajavshna minda" -> "დაჯავშნა მინდა"
     with lock:
         now = catch_up()
         intent, conf, top = parser.intent(text)
@@ -483,6 +523,8 @@ def api_nlp():
                     out.update(reply="nlp_taken_plate" if plate else "nlp_taken", confirm="taken", params={"plate": plate})
                 else:
                     out.update(ok=False, reply="e_not_parked")
+            elif nlp.problem(text) or meant == "problem":                 # no answer helps here: a person has to come
+                out.update(intent="problem", confidence=1.0, reply="nlp_problem", params=call_guard(now, uid, said))
             elif not any(ch.isalpha() for ch in text):                     # digits alone are not a request
                 out.update(reply="nlp_unknown")
             elif mine and mine["status"] == "hold" and nlp.coming(text) and "eta" not in slots:
@@ -492,13 +534,15 @@ def api_nlp():
                 else:
                     out.update(intent="status", confidence=1.0, reply="nlp_status_hold", params={"spot": mine["spot_id"]})
             elif meant is None and (nlp.coming(text) and not nlp.wants_spot(text) or not parser.sure(text)):                  # in doubt: ask, and change nothing
-                out.update(reply="nlp_ask", confirm="intent", text=text)
+                out.update(reply="nlp_ask", confirm="intent", text=said)
+            elif intent == "problem":                                      # said in other words than the rule knows
+                out.update(reply="nlp_problem", params=call_guard(now, uid, said))
             elif intent == "other":
                 out.update(reply="nlp_other")
             elif slots.get("bad_time"):                                    # "25:99"
                 out.update(ok=False, reply="e_bad_time")
             elif intent == "book":
-                out.update(nlp_book(now, uid, user, slots))
+                out.update(nlp_book(now, uid, user, slots, nlp.lecture(text)))
             elif intent == "cancel":
                 # cancelling costs money (or gives up a promise): ask first, the driver confirms with a button
                 if mine and mine["status"] == "hold":
@@ -542,21 +586,29 @@ def api_nlp():
         if meant is not None and out["ok"] and parser.teach(text, meant):
             conn.execute("INSERT OR REPLACE INTO phrases VALUES (?,?,?)", (text, meant, now))
             out["learned"] = True
-        db.log(conn, now, "nlp", text=text, intent=out["intent"])
-        ai_did("nlp", text=text[:60], intent=out["intent"], p=out["confidence"], asked=out.get("reply") == "nlp_ask")
+        db.log(conn, now, "nlp", text=said, intent=out["intent"])
+        ai_did("nlp", text=said[:60], intent=out["intent"], p=out["confidence"], asked=out.get("reply") == "nlp_ask")
         conn.commit()
     return jsonify(out)
 
 
-def nlp_book(now, uid, user, slots):
+LECTURE_MIN = 15           # a driver whose lecture starts at 12:10 has to be in the yard this much earlier
+
+
+def nlp_book(now, uid, user, slots, lecture=False):
     """'Book' by text. Soon and a spot free -> a normal booking now (A* picks the spot, the zone the
-    driver asked for or avoided is respected). Later, or the yard is full -> a promise, if the chance
-    is high enough; otherwise the nearest safe time is offered, with a button."""
+    driver asked for or avoided is respected). Later (a held spot would end before the driver is here), or the
+    yard is full -> a promise, if the chance is high enough; otherwise the nearest safe time is offered, with a
+    button. lecture: the time said is when the lecture starts, so the driver comes 15 minutes before it."""
     eta, day, at = slots.get("eta"), slots.get("day"), slots.get("at")
+    if lecture and eta is not None:
+        starts = at or now + eta * 60
+        eta, at = max(0, eta - LECTURE_MIN), max(now, starts - LECTURE_MIN * 60)
+        return {**nlp_book(now, uid, user, {**slots, "eta": eta, "at": at}), "lecture": starts, "before": LECTURE_MIN}
     when = at or (now + eta * 60 if eta is not None else None)
     types = promises.allowed_types(user)
     free = promises._free_spots(conn, types)
-    if day or (eta is not None and eta > 60) or not free:
+    if day or (eta is not None and eta > pricing.MAX_ETA_MIN) or not free:
         if when is None:
             return {"reply": "nlp_full_when"}
         q = promises.quote(conn, now, models, uid, when)
@@ -584,7 +636,7 @@ def nlp_book(now, uid, user, slots):
 @app.post("/api/book")
 def api_book():
     b = body()
-    eta = None if b.get("eta") is None else number(b, "eta", 1, pricing.MAX_HOLD_MIN)
+    eta = None if b.get("eta") is None else number(b, "eta", 1, pricing.MAX_ETA_MIN)
     return run(parking.book, user_of(b), text_of(b, "spot_id", 10), eta)
 
 
@@ -667,6 +719,57 @@ def api_spot_taken():
     return run(disputes.report, user_of(b), plate_of(b) if b.get("plate") else None)
 
 
+def call_guard(now, uid, text=""):
+    """A driver has a problem that the app cannot solve: the guard sees who, where and what. One open call per
+    driver: another message replaces the first one. Call with the lock held."""
+    old = conn.execute("SELECT * FROM calls WHERE user_id=? AND closed_at IS NULL", (uid,)).fetchone()
+    if old:
+        conn.execute("UPDATE calls SET text=?, ts=? WHERE id=?", (text or old["text"], now, old["id"]))
+    else:
+        conn.execute("INSERT INTO calls (ts, user_id, text) VALUES (?,?,?)", (now, uid, text))
+        plate = conn.execute("SELECT plate FROM users WHERE id=?", (uid,)).fetchone()["plate"]
+        db.log(conn, now, "call", plate=plate)
+    conn.commit()
+    return {}
+
+
+@app.post("/api/problem")
+def api_problem():
+    """The driver calls the guard, or (done: true) no longer needs help."""
+    b = body()
+    uid, text, done = user_of(b), text_of(b, "text", 200, default=""), b.get("done") is True
+
+    def call(conn, now):
+        if not conn.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
+            raise parking.ParkingError("not_found")
+        if done:
+            conn.execute("UPDATE calls SET closed_at=? WHERE user_id=? AND closed_at IS NULL", (now, uid))
+            conn.commit()
+            return {}
+        return call_guard(now, uid, text)
+    return run(call)
+
+
+@app.post("/api/guard/solved")
+def api_guard_solved():
+    """The guard has dealt with a driver's call."""
+    call_id = int(number(body(), "id", 1, 10 ** 9))
+
+    def solved(conn, now):
+        if not conn.execute("UPDATE calls SET closed_at=? WHERE id=? AND closed_at IS NULL", (now, call_id)).rowcount:
+            raise parking.ParkingError("not_found")
+        conn.commit()
+        return {}
+    return run(solved)
+
+
+def open_calls():
+    """Drivers who called the guard: the oldest first, with the place where their car should be."""
+    return [dict(r) for r in conn.execute(
+        "SELECT c.id, c.ts, c.text, c.user_id, u.name, u.plate, b.spot_id AS spot, b.status FROM calls c JOIN users u ON u.id=c.user_id "
+        "LEFT JOIN bookings b ON b.user_id=c.user_id AND b.status IN ('hold','parked','promise') WHERE c.closed_at IS NULL ORDER BY c.ts")]
+
+
 @app.post("/api/guard/saw")
 def api_guard_saw():
     """The guard checked a suspect's spot: empty or occupied."""
@@ -683,7 +786,13 @@ def enter_gate(conn, now, plate, confidence=None, confirmed=False, by="guard"):
 
 
 def exit_gate(conn, now, plate, pay=None, amount=None, quote=False, by="guard"):
-    return at_gate("exit", parking.gate_exit(conn, now, plate, pay, amount, quote), by)
+    r = parking.gate_exit(conn, now, plate, pay, amount, quote)
+    if r["open"] and not quote and pay != "sim":           # a real visit has ended: the stay model learns from it at once
+        before = models.real
+        models.fit(conn)
+        if models.real > before:
+            ai_did("ml", plate=r["plate"], stay=round((r["left_at"] - r["arrived_at"]) / 60), real=models.real)
+    return at_gate("exit", r, by)
 
 
 @app.post("/api/gate/enter")
@@ -759,8 +868,10 @@ def expected_cars(gate):
             r = conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status='parked'", (plate,)).fetchone()
             exp[label] = 1.0 if r else 0.0
         else:
-            hold = conn.execute("SELECT 1 FROM bookings WHERE plate=? AND status='hold'", (plate,)).fetchone()
-            promise = conn.execute("SELECT * FROM bookings WHERE plate=? AND status='promise'", (plate,)).fetchone()
+            u = parking.owner(conn, plate)                    # any car of the driver who booked
+            who = (plate, u["id"] if u else None)
+            hold = conn.execute("SELECT 1 FROM bookings WHERE (plate=? OR user_id=?) AND status='hold'", who).fetchone()
+            promise = conn.execute("SELECT * FROM bookings WHERE (plate=? OR user_id=?) AND status='promise'", who).fetchone()
             hold = hold or (promise and parking.early_spot(conn, clock.now(), promise))       # came early, and a spot is to spare
             soft = conn.execute("SELECT 1 FROM bookings WHERE plate=? AND (status='promise' OR (status='released'"
                                 " AND released_at>=?))", (plate, clock.now() - 3 * 3600)).fetchone()
@@ -792,7 +903,7 @@ def api_camera():
     out = {"ok": True, "vision": seen, "gate": None}
     if seen["plate"]:
         with lock:
-            u = conn.execute("SELECT name FROM users WHERE plate=?", (seen["plate"],)).fetchone()
+            u = parking.owner(conn, seen["plate"])
         out["driver"] = u["name"] if u else None
     if seen["plate"]:
         ai_did("camera", plate=seen["plate"], name=out["driver"], p=seen["confidence"])
@@ -899,18 +1010,59 @@ def api_spot_type():
     return jsonify({"ok": True})
 
 
+@app.post("/api/admin/driver")
+def api_add_driver():
+    """A new driver: name, plate, role (student | staff | vip), accessible."""
+    b = body()
+    return run(people.add_driver, text_of(b, "name", 40), plate_of(b), text_of(b, "role", 10, default="student"), b.get("accessible") is True)
+
+
+@app.post("/api/admin/driver/remove")
+def api_remove_driver():
+    return run(people.remove_driver, user_of(body()))
+
+
+@app.post("/api/admin/car")
+def api_add_car():
+    """One more car of a driver: either of them opens the barrier."""
+    b = body()
+    return run(people.add_car, user_of(b), plate_of(b))
+
+
+@app.post("/api/admin/car/remove")
+def api_remove_car():
+    return run(people.remove_car, plate_of(body()))
+
+
+@app.post("/api/admin/guest")
+def api_invite():
+    """A VIP guest: name, plate, day (0 today .. 7) and time. The spot is free and kept for them."""
+    b = body()
+    return run(lambda c, now: people.invite(c, now, text_of(b, "name", 40), plate_of(b), when(b, now)))
+
+
+@app.post("/api/admin/guest/cancel")
+def api_uninvite():
+    return run(people.uninvite, int(number(body(), "id", 1, 10 ** 9)))
+
+
 @app.post("/api/admin/tariffs")
 def api_tariffs():
     items = body().get("tariffs", [])
     if not isinstance(items, list) or not all(isinstance(t, dict) for t in items):
         raise parking.ParkingError("bad_input", field="tariffs")
     # validate everything before changing anything
-    rows = [(round(number(t, "price", 0, 20, error="bad_price"), 2), int(number(t, "id", 1, 10 ** 6))) for t in items]
+    rows = [(round(number(t, "price", 0, 20, error="bad_price"), 2), int(number(t, "id", 1, 10 ** 6)), t.get("manual")) for t in items]
     with lock:
-        if not {tid for _, tid in rows} <= {t["id"] for t in parking.tariffs(conn)}:
+        old = {t["id"]: t for t in parking.tariffs(conn)}
+        if not {tid for _, tid, _ in rows} <= set(old):
             raise parking.ParkingError("not_found")
-        for price, tid in rows:
-            conn.execute("UPDATE tariffs SET price=? WHERE id=?", (price, tid))
+        for price, tid, manual in rows:
+            # a new price is a decision of the administrator: the optimiser leaves it alone until it gets the hours back
+            if manual is False and old[tid]["manual"]:         # given back to the AI: it starts from the usual table again
+                price = next(t[3] for t in db.TARIFFS if t[0] == tid)
+            manual = manual if isinstance(manual, bool) else bool(old[tid]["manual"]) or price != old[tid]["price"]
+            conn.execute("UPDATE tariffs SET price=?, manual=? WHERE id=?", (price, int(manual), tid))
         db.log(conn, clock.now(), "tariffs")
         conn.commit()
         recompute()          # the optimised hourly prices are built on the table: rebuild them at once
@@ -1091,4 +1243,5 @@ if __name__ == "__main__":
     https = https_server("0.0.0.0", PHONE_PORT, *pem)
     threading.Thread(target=https.serve_forever, daemon=True).start()
     threading.Thread(target=watch_network, args=(https.ssl_context, *pem), daemon=True).start()
+    threading.Thread(target=heartbeat, daemon=True).start()
     app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)

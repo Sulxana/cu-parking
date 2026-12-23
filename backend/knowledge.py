@@ -45,7 +45,9 @@ RULES = [
     ("P1", ["no_active_booking", "balance_ok", "within_horizon", "earlier_promises_safe", "chance_high_enough"],
      "can_promise"),
     ("P2", ["promise_due", "spot_available"], "assign_spot"),
-    ("P3", ["promise_due", "no_spot_available", "driver_was_asked", "noshow_likely"], "release_held_spot"),
+    # (silence is not a premise: a driver at the wheel cannot answer)
+    ("P3", ["promise_due", "no_spot_available", "driver_was_asked", "waited_after_their_time", "noshow_likely"],
+     "release_held_spot"),
     ("P4", ["release_held_spot"], "assign_spot"),
     ("P5", ["past_grace", "not_assigned"], "promise_failed"),
     ("P6", ["promise_failed"], "compensate"),
@@ -140,9 +142,9 @@ def decide_promise(chance_ok, no_active, balance_ok, within_horizon, earlier_saf
     return kb.holds("can_promise"), kb
 
 
-def decide_release(promise_due, spot_available, noshow_likely, was_asked):
-    """May a waiting promise take a held spot whose driver will almost surely not come? Only after
-    that driver was asked and had time to answer. (rules P2-P4)"""
+def decide_release(promise_due, spot_available, noshow_likely, was_asked, waited=True):
+    """May a waiting promise take a held spot whose driver will almost surely not come? Only after that
+    driver was asked, and never before their own time and 15 minutes have passed. (rules P2-P4)"""
     facts = set()
     if promise_due:
         facts.add("promise_due")
@@ -151,6 +153,8 @@ def decide_release(promise_due, spot_available, noshow_likely, was_asked):
         facts.add("noshow_likely")
     if was_asked:
         facts.add("driver_was_asked")
+    if waited:
+        facts.add("waited_after_their_time")
     kb = KnowledgeBase(facts).infer()
     return kb.holds("release_held_spot"), kb
 

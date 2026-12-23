@@ -13,17 +13,22 @@ Agreed rules:
 from datetime import datetime
 
 MAX_HOLD_MIN = 60
+MAX_ETA_MIN = 45   # a spot can be held for a driver who comes this soon (15 minutes to spare); for later there is the promise
 FREE_CANCEL_MIN = 2
 NIGHT_PRICE = 0.5  # fallback; the night row 22:00-08:00 in the tariff table is a fixed 0.50 GEL/hour
 
 
-def park_price(tariffs, ts):
-    hour = datetime.fromtimestamp(ts).hour
+def tariff_row(tariffs, hour):
+    """The row of the tariff table for this hour of the day (None: no row covers it)."""
     for t in tariffs:
         s, e = t["start_h"], t["end_h"]
         if (s <= hour < e) if s < e else (hour >= s or hour < e):   # the night row wraps past midnight
-            return t["price"]
-    return NIGHT_PRICE
+            return t
+
+
+def park_price(tariffs, ts):
+    row = tariff_row(tariffs, datetime.fromtimestamp(ts).hour)
+    return row["price"] if row else NIGHT_PRICE
 
 
 def hold_pct(load):

@@ -55,6 +55,9 @@ from random starts and keep the best result. One price changes the demand of
 several hours, so the climbs end in different local minima and the restarts
 pick the best of them. All neighbours are rows of one numpy array and are
 evaluated together.
+
+Hours whose price the administrator typed in are fixed: the climb never changes them, it only chooses the other
+hours around them.
 """
 import random
 from functools import lru_cache
@@ -105,18 +108,22 @@ def cost(prices, forecast, base):
             + SMOOTH * (jumps ** 2).sum(axis=-1) + ANCHOR * ((prices - base) ** 2).sum(axis=-1))
 
 
-def neighbours(prices):
-    """Every price list that differs from this one by one step in one hour (one per row)."""
-    step = STEP * np.eye(len(prices))
+def neighbours(prices, free=None):
+    """Every price list that differs from this one by one step in one hour (one per row).
+    free: which hours may change (None: all of them)."""
+    free = np.ones(len(prices), dtype=bool) if free is None else free
+    step = STEP * np.eye(len(prices))[free]
     rows = np.round(np.concatenate([prices - step, prices + step]), 2)
-    return rows[((rows >= MIN_P) & (rows <= MAX_P)).all(axis=1)]
+    return rows[((rows >= MIN_P) & (rows <= MAX_P))[:, free].all(axis=1)]
 
 
-def hill_climb(start, forecast, base):
+def hill_climb(start, forecast, base, free=None):
     """Move to the best neighbour while it lowers the cost. Returns (prices, cost, number of steps)."""
     current, current_cost, steps = start, cost(start, forecast, base), 0
     while True:
-        rows = neighbours(current)
+        rows = neighbours(current, free)
+        if not len(rows):
+            return current, current_cost, steps
         costs = cost(rows, forecast, base)
         best = costs.argmin()
         if costs[best] > current_cost - 1e-9:            # no neighbour is better: a local minimum
@@ -124,15 +131,19 @@ def hill_climb(start, forecast, base):
         current, current_cost, steps = rows[best], costs[best], steps + 1
 
 
-def optimise(forecast, base, restarts=6, seed=1):
-    """forecast, base: lists for the same hours. Returns the prices and a short report: the cost before and
+def optimise(forecast, base, restarts=6, seed=1, fixed=None):
+    """forecast, base: lists for the same hours; fixed: the hours (True/False) that keep their table price,
+    whatever it is, because a person typed it in. Returns the prices and a short report: the cost before and
     after, the steps of the best climb, the load of the yard (0..1) hour by hour before and after, and how many
     drivers a day come at another hour ("moved") or do not come ("lost") because of the prices."""
     forecast, base = np.array(forecast, dtype=float), np.array(base, dtype=float)
     rnd = random.Random(seed)
     table = np.round(np.round(np.clip(base, MIN_P, MAX_P) / STEP) * STEP, 2)      # first start: the table prices
+    fixed = np.zeros(len(base), dtype=bool) if fixed is None else np.array(fixed, dtype=bool)
     starts = [table] + [np.array([round(rnd.uniform(MIN_P, MAX_P), 1) for _ in base]) for _ in range(restarts)]
-    prices, c, steps = min((hill_climb(s, forecast, base) for s in starts), key=lambda result: result[1])
+    starts = [np.where(fixed, base, s) for s in starts]
+    table = starts[0]
+    prices, c, steps = min((hill_climb(s, forecast, base, ~fixed) for s in starts), key=lambda result: result[1])
     switch, _ = choices(forecast, prices, base)
     moved, lost = switch[:, :-1].sum(), switch[:, -1].sum()
     load = lambda cars: [round(min(d, CAPACITY) / CAPACITY, 2) for d in cars.tolist()]

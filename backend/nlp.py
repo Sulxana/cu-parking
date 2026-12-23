@@ -13,6 +13,10 @@ The driver types a sentence in Georgian or English, e.g.
    "ნახევარ საათში"), zone ("ღობესთან", "south"), spot ("B3"),
    wish to be near the entrance.
 3. The intent and slots become an action in the app.
+
+Georgian typed with Latin letters ("dajavshna minda") is turned into Georgian
+letters first (class Latin); the same classifier decides whether a sentence in
+Latin letters is English or Georgian.
 """
 import re
 from datetime import datetime, timedelta
@@ -32,12 +36,14 @@ EXAMPLES = {
         "მინდა ადგილი სამხრეთით", "დაჯავშნე გალიასთან", "ადგილი ბაქანზე", "დამიჯავშნე ერთ საათში",
         # "I'll come in ..." is a booking, not a cancellation ("ვეღარ მოვალ" is)
         "20 წუთში მოვალ", "ნახევარ საათში მოვალ", "ათ წუთში ვიქნები", "მალე მოვალ ადგილი დამიტოვე",
-        "10-ზე მოვალ", "ორ საათში მოვალ", "ხვალ 10-ზე დამიჯავშნე", "ხვალ დილით ადგილი მჭირდება",
+        "10-ზე მოვალ", "ორ საათში მოვალ", "ერთ საათში მოვალ", "ხვალ 10-ზე დამიჯავშნე", "ხვალ დილით ადგილი მჭირდება",
         "i'll be there in 10 minutes", "i'm coming in 20 min", "book tomorrow at 9", "save me a spot",
         "11-ზე მოვალ", "ხვალ 9-ზე მოვალ", "11 საათზე ვიქნები", "ადგილი მინდა 12:30-ზე", "დამპირდი ადგილს 11-ზე",
         "promise me a spot at 11", "i'll come at 11", "i need a place tomorrow morning", "i will arrive at 12:30",
-        "ადგილი მომიძებნე", "სადმე დამაყენე", "დაჯავშნა მინდა ახლავე", "ერთი ადგილი გთხოვ", "დავჯავშნი ადგილს",
+        "ადგილი მომიძებნე", "დამეხმარე ადგილის პოვნაში", "სადმე დამაყენე", "დაჯავშნა მინდა ახლავე", "ერთი ადგილი გთხოვ", "დავჯავშნი ადგილს",
         "can i get a spot", "get me a parking place", "i'm on my way, hold a spot", "booking please",
+        "ლექცია 12:10-ზე მაქვს", "გამოცდა მაქვს 10-ზე, ადგილი მინდა", "ლექცია მეწყება 9-ზე", "ხვალ ლექცია მაქვს 10:35-ზე",
+        "i have a lecture at 12:10", "my class starts at 10:35", "i have an exam at 10, need a spot",
     ],
     "cancel": [
         "გააუქმე ჯავშანი", "აღარ მჭირდება", "ჯავშნის გაუქმება", "გააუქმე", "ვეღარ მოვალ",
@@ -80,6 +86,14 @@ EXAMPLES = {
         "მალე წავალ", "15:30-ზე გავალ", "ერთ საათში გავდივარ", "სამ საათს ვიქნები", "საღამომდე ვრჩები",
         "i'll leave at 2", "i'm staying until 14:00", "leaving in an hour", "i will stay two hours",
         "i'm leaving at 15:30", "i stay until the evening", "i'll go after the lecture",
+    ],
+    # something is wrong: no answer of the app can solve it, so a person is called (see problem())
+    "problem": [
+        "შლაგბაუმი არ იღება", "ჭიშკარი არ გაიღო", "ბარიერი გაიჭედა", "კამერამ ვერ მიცნო", "პრობლემა მაქვს",
+        "ფული ზედმეტი ჩამომეჭრა", "ორჯერ ჩამომეჭრა თანხა", "დაცვა დამიძახე", "დახმარება მჭირდება", "ვერ გავდივარ ეზოდან",
+        "მანქანა გამიფხაჭნეს", "ვიღაც დამეჯახა", "გასასვლელი ჩამიკეტეს", "აპი არ მუშაობს", "ვერ შემოვდივარ",
+        "the barrier does not open", "the gate is stuck", "i was charged twice", "call security", "i need help",
+        "someone hit my car", "my car is blocked", "the camera does not see me", "i have a problem", "the app is broken",
     ],
     # Out of scope: without this class Naive Bayes must pick one of the five intents, and it did so
     # with ~100% confidence ("გამარჯობა" became "cancel" and cancelled the booking).
@@ -133,7 +147,8 @@ def _gap(vec, clf, text):
 
 def cross_validate(k=5, seed=0, sure=0.9):
     """Honest accuracy: train on 4/5 of the phrases, test on the 1/5 it never saw, five times (stratified,
-    so every intent is in every fold). Also the cut-off for acting alone: the smallest gap above which at
+    so every intent is in every fold). Phrases that a fixed rule decides (problem) never reach the classifier, so
+    they are not counted. Also the cut-off for acting alone: the smallest gap above which at
     least `sure` of these unseen phrases were understood correctly.
     Returns (accuracy, number of phrases, cut-off, share of phrases above it)."""
     import random
@@ -149,7 +164,7 @@ def cross_validate(k=5, seed=0, sure=0.9):
         train = [x for j, f in enumerate(folds) if j != i for x in f]
         vec, clf = _train([t for t, _ in train], [y for _, y in train])
         pred = clf.predict(vec.transform([t for t, _ in folds[i]]))
-        seen += [(_gap(vec, clf, t), p == y) for p, (t, y) in zip(pred, folds[i])]
+        seen += [(_gap(vec, clf, t), p == y) for p, (t, y) in zip(pred, folds[i]) if not problem(t)]
     seen.sort(reverse=True)
     right, cut, acts = 0, seen[0][0], 0
     for n, (gap, ok) in enumerate(seen, 1):
@@ -162,6 +177,31 @@ def cross_validate(k=5, seed=0, sure=0.9):
 TAKEN = re.compile(r"ჩემს?ი? ადგილ\w*[^.!?]*(დგას|დაკავებ|უჭირავს|სხვა)|(დგას|აყენია|სხვა\w*)[^.!?]* ჩემს ადგილ|"
                    r"(in|on) my (spot|place)|my (spot|place) is (taken|occupied)", re.I)
 PLATE = re.compile(r"\b([A-Z]{2})[ -]?(\d{3})[ -]?([A-Z]{2})\b", re.I)
+
+
+PROBLEM = re.compile(
+    r"პრობლემ|დაცვა\w*\s+(?:დამიძახ|დაუძახ|გამოიძახ|მჭირდება|მინდა)|(?:დამიძახ|დაუძახ|გამოიძახ)\w*\s+დაცვა"
+    r"|\b(?:არ|ვერ|აღარ)\s+(?:იღება|გაიღო|იხსნება|გაიხსნა|იწევა|აიწია|მუშაობს)"
+    r"|(?:შლაგბაუმ|ჭიშკარ|ბარიერ|\bკარი)\w*[^.!?]*(?:არაფერი|ჭედ|გაფუჭ|კეტ|\b(?:არ|ვერ)\s+\w*(?:ღებ|აღო|ხსნ))"
+    r"|(?:ზედმეტ|ორჯერ|მეტი)[^.!?]*(?:ჩამომეჭრ|ჩამომაჭრ|გადამახდევინ)|(?:ჩამომეჭრ|ჩამომაჭრ)\w*[^.!?]*(?:ზედმეტ|ორჯერ|მეტი)"
+    r"|გამიფხაჭნ|დამიზიანეს|დამეჯახ|დაეჯახ|ვერ გავდივარ|ვერ გამოვდივარ|ვერ შემოვდივარ|ჩამიკეტ|გადამიკეტ|გადაკეტილ"
+    r"|\bproblem\b|call (?:the )?(?:security|guard)|charged (?:me )?(?:twice|too much)|overcharged|(?:scratched|hit) my car|accident"
+    r"|(?:barrier|gate)[^.!?]*(?:\bnot\b|n.t\b|stuck|broken)|(?:my car is|i.?m|i am) (?:blocked|stuck in the (?:yard|lot))", re.I)
+
+
+def problem(text):
+    """Something is wrong at the barrier, with the money or with the car: a person has to look at it. Fixed phrases,
+    because a mistake here is expensive ("the barrier does not open" was once read as "cancel")."""
+    return bool(PROBLEM.search(text)) or bool(re.search(r"დახმარებ|\bhelp\b", text, re.I)) and not wants_spot(text)
+
+
+LECTURE = re.compile(r"ლექცი|სემინარ|გამოცდ|ქვიზ|შუალედურ|ფინალურ|პრაქტიკულ|შეხვედრ|\b(?:lecture|class|seminar|exam|midterm|quiz|meeting)", re.I)
+LECTURE_OVER = re.compile(r"მთავრდება|დამთავრ|მორჩ|შემდეგ|მერე|\b(?:after|ends?|finish\w*|over)\b", re.I)
+
+
+def lecture(text):
+    """The time in this sentence is when a lecture starts, so the car has to be here earlier."""
+    return bool(LECTURE.search(text)) and not LECTURE_OVER.search(text)
 
 
 def spot_taken(text):
@@ -191,6 +231,67 @@ def coming(text):
     return bool(COMING.search(text)) and not NOT_COMING.search(text)
 
 
+# ---- Georgian typed with Latin letters ----
+# One code per Georgian letter; letters that people type the same way (თ/ტ, კ/ქ/ყ, პ/ფ, ც/წ, ჩ/ჭ ...) share a code.
+_CODE = dict(zip("აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ", "abgdevztiklmnopjrstupkgkSCcZcCxjx"))
+_TYPED = {"sh": "შ", "ch": "ჩ", "zh": "ჟ", "kh": "ხ", "gh": "ღ", "dz": "ძ", "dj": "ჯ", "ts": "ც", "tz": "ც", "th": "თ", "ph": "ფ", "a": "ა", "b": "ბ",
+          "c": "ც", "d": "დ", "e": "ე", "f": "ფ", "g": "გ", "h": "ჰ", "i": "ი", "j": "ჯ", "k": "კ", "l": "ლ", "m": "მ", "n": "ნ", "o": "ო",
+          "p": "პ", "q": "ქ", "r": "რ", "s": "ს", "t": "თ", "u": "უ", "v": "ვ", "w": "წ", "x": "ხ", "y": "ყ", "z": "ზ"}
+_UNIT = re.compile("|".join(u + ("(?!h)" if u in ("ts", "dz") else "") for u in sorted(_TYPED, key=len, reverse=True)))    # "wutshi": t + sh
+_KEEP = r"\b[a-z]{2}[ -]?\d{3}[ -]?[a-z]{2}\b|\b[a-g]\s?\d{1,2}\b"             # a plate, a spot
+MORE_WORDS = ("დღეს ხვალ ზეგ დილით დილის საღამოს წუთში წუთით წუთი წუთს წთ საათში საათი საათს საათზე საათამდე საათნახევარში ნახევარ ნახევარზე "
+              "ჩრდილოეთით ბაქანზე ღობესთან სამხრეთით გალიასთან ნაგებობასთან შესასვლელთან ახლოს საუკეთესო ლექცია ლექციაზე გამოცდა "
+              "სემინარი მძღოლი თუ არის არა კი და მე შენ ჩემს ჩემი დგას სხვა მანქანა დაცვა დაცვას ჯარიმა გაიღოს თავისუფლდება").split()
+
+
+def _codes(word):
+    return "".join(_CODE.get(ch, ch) for ch in word)
+
+
+class Latin:
+    """"dajavshna minda 20 wutshi" -> "დაჯავშნა მინდა 20 წუთში". Is the sentence Georgian at all? The same Naive Bayes
+    as for the intents answers that: it has seen our English examples and our Georgian ones in letter codes.
+    One Latin letter can stand for several Georgian ones, so a word takes the spelling of the known word that starts
+    the same way; only the rest is written letter by letter."""
+
+    def __init__(self):
+        phrases = [t.lower() for examples in EXAMPLES.values() for t in examples]
+        ka = [t for t in phrases if re.search("[ა-ჰ]", t)]
+        en = [t for t in phrases if not re.search("[ა-ჰ]", t)]
+        self.vec = CountVectorizer(analyzer="char_wb", ngram_range=(1, 3), lowercase=False)
+        self.clf = MultinomialNB(alpha=0.1).fit(self.vec.fit_transform([_codes(t) for t in ka] + [self._typed(t) for t in en]),
+                                                ["ka"] * len(ka) + ["en"] * len(en))
+        self.words = {}
+        numbers = [w + end for w in NUMBERS for end in ("", "ი", "ზე", "ამდე")]
+        for w in re.findall("[ა-ჰ]+", " ".join(ka)) + MORE_WORDS + numbers + list(HOUR_WORDS):
+            if re.fullmatch("[ა-ჰ]+", w):
+                self.words.setdefault(_codes(w), w)
+
+    @staticmethod
+    def _typed(text):
+        return _UNIT.sub(lambda m: _CODE[_TYPED[m.group()]], text)
+
+    def _word(self, word):
+        letters = [_TYPED[u] for u in _UNIT.findall(word)]             # letter by letter
+        codes = _codes("".join(letters))
+        if codes in self.words:
+            return self.words[codes]
+        for n in range(len(codes) - 1, 2, -1):                         # the longest known beginning
+            hit = next((w for c, w in self.words.items() if c.startswith(codes[:n])), None)
+            if hit:
+                return hit[:n] + "".join(letters[n:])
+        return "".join(letters)
+
+    def georgian(self, text):
+        """The sentence in Georgian letters, or unchanged if it is not Georgian in Latin letters."""
+        bare = re.sub(_KEEP, " ", text, flags=re.I).lower()
+        if re.search("[ა-ჰ]", text) or not re.search("[a-z]{2}", bare):
+            return text
+        if self.clf.predict(self.vec.transform([self._typed(bare)]))[0] != "ka":
+            return text
+        return re.sub(_KEEP + "|[a-z]+", lambda m: m.group() if re.search(r"\d", m.group()) else self._word(m.group().lower()), text, flags=re.I)
+
+
 ONLY_TIME = re.compile(r"^(?:(?:დღეს|ხვალ|ზეგ|today|tomorrow|at)\s+)*\d{1,2}(?:[:.]\d{2})?\s*(?:-?\s*ზე|საათზე|am|pm)?\W*$", re.I)
 
 
@@ -203,6 +304,7 @@ class Parser:
     def __init__(self):
         self.phrases = [(t, intent) for intent, examples in EXAMPLES.items() for t in examples]
         self.accuracy, self.n, self.cut, self.acts = cross_validate()
+        self.georgian = Latin().georgian
         self._fit([])
 
     def _fit(self, lessons):

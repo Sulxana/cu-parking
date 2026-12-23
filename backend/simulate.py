@@ -73,12 +73,13 @@ class Yard:
         self.spots[spot] = occ
 
 
-def run(drivers, policy, models, tariffs, rng):
+def run(drivers, policy, models, tariffs, rng, raw=False):
+    """raw: decide with the uncorrected chances (calibrate.py learns the correction from them)."""
     yard, events, seq = Yard(), [], [0]
     decisions = int(rng.integers(1, 10 ** 5))
     stats = {"served": 0, "away": 0, "dead_min": 0.0, "revenue": 0.0, "promised": 0, "kept": 0, "failed": 0,
              "released": 0, "shifted": 0, "asked": 0}
-    said = []                                             # (chance stated, did it happen)
+    said = []                                             # (chance stated, did it happen, minutes ahead)
 
     def push(t, kind, d):
         seq[0] += 1
@@ -114,7 +115,7 @@ def run(drivers, policy, models, tariffs, rng):
 
                 def ask(times, extra=None):
                     return uncertainty.availability(w, now, ["regular"], times, seed, n=SAMPLES, wait_min=WAIT,
-                                                    lead_min=LEAD, extra=extra)
+                                                    lead_min=LEAD, extra=extra, raw=raw)
                 res = ask(times)
                 pool = d.setdefault("pool", models.stay.pool(d["want"], d["role"]))
                 chance = {t: p for t, p in zip(times, res["p"]) if p >= THRESHOLD and (not w["promises"] or promises.no_harm(
@@ -133,12 +134,12 @@ def run(drivers, policy, models, tariffs, rng):
                         stats["shifted"] += 1
                         d["arrive"] += take - T
                         d["want"] = take
-                    d["promise"], d["said"] = take, p_T
+                    d["promise"], d["said"], d["ahead"] = take, p_T, (take - now) / 60
                     stats["promised"] += 1
                     push(take - LEAD * 60, "convert", d)
                     continue
                 if p_T is not None:
-                    push(max(now, T - LEAD * 60), "probe", {"T": T, "p": p_T, "d": d})      # no promise: was the low chance true?
+                    push(max(now, T - LEAD * 60), "probe", {"T": T, "p": p_T, "d": d, "ahead": (T - now) / 60})      # no promise: was the low chance true?
             # classic booking (or a promise was not possible): book a free spot at most 60 min ahead
             push(max(now, d["want"] - 3600), "book", d)
         elif kind == "book":
@@ -154,23 +155,23 @@ def run(drivers, policy, models, tariffs, rng):
             spot = free[0] if free else release(yard, now, stats)
             if spot is not None:
                 stats["kept"] += 1
-                said.append((d["said"], now <= d["promise"] + WAIT * 60))
+                said.append((d["said"], now <= d["promise"] + WAIT * 60, d["ahead"]))
                 hold(d, spot, now, d["promise"])
             elif now <= d["promise"] + GRACE * 60:
                 push(now + 60, "convert", d)                   # wait a minute and look again
             else:
                 stats["failed"] += 1
-                said.append((d["said"], False))
+                said.append((d["said"], False, d["ahead"]))
                 stats["revenue"] -= COMPENSATION
                 push(now, "gate", d)
         elif kind == "probe":
             own = d["d"]                                       # the asker may have taken the last spot: it was there
             if yard.free() or own.get("parked") or (own.get("occ") is not None and yard.spots.get(own.get("spot")) is own["occ"]):
-                said.append((d["p"], True))
+                said.append((d["p"], True, d["ahead"]))
             elif now < d["T"] + WAIT * 60:
                 push(now + 60, "probe", d)
             else:
-                said.append((d["p"], False))
+                said.append((d["p"], False, d["ahead"]))
         elif kind == "gate":
             if d.get("parked"):
                 continue
@@ -221,7 +222,7 @@ def release(yard, now, stats):
         m = (now - occ["start"]) / 60
         eta_min = (occ["eta"] - occ["start"]) / 60
         p = uncertainty.no_show_probability(d["p"], m, eta_min)
-        if p >= RELEASE_P and (best is None or p > best[1]):
+        if m >= uncertainty.kept_minutes(d["p"], eta_min, RELEASE_P, wait=GRACE) and p >= RELEASE_P and (best is None or p > best[1]):
             best = (spot, p)
     if best is None:
         return None
@@ -255,10 +256,10 @@ def world(yard, now, models, drivers):
             eta_min = (occ["eta"] - occ["start"]) / 60
             p_come = 1 - uncertainty.no_show_probability(d["p"], m, eta_min)
             known.append((occ["eta"], p_come))
-            rel = uncertainty.release_minute(d["p"], eta_min, RELEASE_P)
+            rel = uncertainty.kept_minutes(d["p"], eta_min, RELEASE_P, wait=GRACE)
             holds.append((s, d["id"], p_come, lambda r, n, c=occ["start"], mm=m, e=eta_min:
                           np.maximum(now, c + uncertainty.sample_arrival_minutes(r, n, mm, e) * 60),
-                          lambda r, n, p=pool: r.choice(p, n), max(now, occ["start"] + (rel if rel is not None else 60) * 60)))
+                          lambda r, n, p=pool: r.choice(p, n), max(now, occ["start"] + rel * 60)))
     given = [plan(d, d["promise"], now, d.setdefault("pool", models.stay.pool(d["want"], d["role"])))
              for d in sorted((d for d in drivers if d.get("promise")), key=lambda d: d["promise"])
              if d.get("spot") is None and d["promise"] > now - GRACE * 60]
@@ -286,7 +287,8 @@ def compare(models, tariffs, now, days=2, seed=5):
                 totals[policy][key] = totals[policy].get(key, 0) + v
         n_drivers += len(drivers)
     avg = {p: {k: round(v / days, 1) for k, v in r.items()} for p, r in totals.items()}
-    return {"days": days, "drivers": round(n_drivers / days), **avg, "calibration": calibration(said)}
+    return {"days": days, "drivers": round(n_drivers / days), **avg, "calibration": calibration(said),
+            "corrected": True}                       # played with the corrected chances (uncertainty.CORRECTION)
 
 
 def calibration(said):
@@ -294,9 +296,9 @@ def calibration(said):
     Also the Brier score (mean squared error of a probability: 0 is perfect, 0.25 is a coin toss)."""
     groups = []
     for low, high in zip(BINS, BINS[1:]):
-        g = [(p, ok) for p, ok in said if low <= p < high]
+        g = [(p, ok) for p, ok, _ in said if low <= p < high]
         if g:
             groups.append({"said": round(sum(p for p, _ in g) / len(g), 3), "true": round(sum(ok for _, ok in g) / len(g), 3),
                            "n": len(g)})
-    brier = sum((p - ok) ** 2 for p, ok in said) / len(said) if said else None
+    brier = sum((p - ok) ** 2 for p, ok, _ in said) / len(said) if said else None
     return {"groups": groups, "brier": round(brier, 3) if said else None, "n": len(said)}

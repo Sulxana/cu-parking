@@ -173,13 +173,13 @@ def test_cancelling_a_promise_follows_the_hold_rules(c):
     for waited in (None, 1, 12):                         # None: before the assignment; else minutes after it
         assert ask(c, 1, 40)["ok"]
         if waited is not None:
-            jump(c, 26)
+            jump(c, (active("AA-001-AA")[0]["eta_at"] - 15 * 60 - A.clock.now()) / 60)
             assert my(c, 1)["status"] == "hold"
             jump(c, waited)
         before = balance(1)
         assert c.post("/api/cancel", json={"user_id": 1}).get_json()["ok"]
         mine = my(c, 1)
-        due = pricing.hold_cost(mine["base_rate"], 12) if waited == 12 else 0
+        due = pricing.hold_cost(mine["base_rate"], 12) if waited == 12 else 0         # to the minute, since T - 15
         assert mine["status"] == "cancelled" and mine["hold_cost"] == pytest.approx(due), waited
         assert balance(1) == pytest.approx(before - due), waited
     assert due > 0
@@ -216,7 +216,7 @@ def test_late_into_another_hour_pays_that_hours_price(c):
     c.post("/api/eta", json={"user_id": 2, "minutes": 20})
     jump(c, 260)
     assert my(c, 2)["status"] == "hold"                  # 14:10
-    assert visit(c, "BB-002-BB", 30)["park_cost"] == pytest.approx(1.50 / 2)
+    assert visit(c, "BB-002-BB", 30)["park_cost"] == pytest.approx(1.50 / 2, abs=.0051)      # the total is in whole tetri
 
 
 # ---------------- one booking per driver, the guard and the camera ----------------
@@ -287,11 +287,11 @@ def test_a_late_driver_who_answers_keeps_or_frees_the_spot(c):
     """Asked "are you still coming?": yes keeps the spot, no frees it at once for the waiting promise."""
     spot = late_luka(c)
     insert_promise(A.clock.now() + 10 * 60)
-    assert my(c, 6)["answer_by"] > A.clock.now()
+    assert my(c, 6)["kept_until"] > A.clock.now()
     assert c.post("/api/eta", json={"user_id": 6, "minutes": 10}).get_json()["ok"]           # yes, in 10 minutes
     jump(c, 6)
     mine = my(c, 6)
-    assert mine["status"] == "hold" and "answer_by" not in mine and my(c, 2)["status"] == "promise"
+    assert mine["status"] == "hold" and "kept_until" not in mine and my(c, 2)["status"] == "promise"
     assert c.post("/api/cancel", json={"user_id": 6}).get_json()["ok"]                        # no after all
     assert my(c, 2)["spot_id"] == spot
 
@@ -299,10 +299,44 @@ def test_a_late_driver_who_answers_keeps_or_frees_the_spot(c):
 def test_nobody_is_asked_without_a_reason(c):
     """No question while no promise waits, or while a free spot is there for it."""
     late_luka(c)
-    assert "answer_by" not in my(c, 6)
+    assert "kept_until" not in my(c, 6)
     guest_leaves(c)
     insert_promise(A.clock.now() + 25 * 60)
-    assert "answer_by" not in my(c, 6)
+    assert "kept_until" not in my(c, 6)
+
+
+def test_silence_does_not_cost_the_spot(c):
+    """A driver at the wheel cannot answer. Giorgi is 12 minutes late and says nothing while a promise waits:
+    the spot stays his, and he drives in. Only his own time + 15 minutes at least can end it."""
+    fill_lot(c)
+    spot = guest_leaves(c)
+    P.book(A.conn, A.clock.now() - 32 * 60, 1, spot, 20)
+    A.conn.execute("UPDATE bookings SET asked_at=? WHERE user_id=1 AND status='hold'", (A.clock.now() - 8 * 60,))
+    insert_promise(A.clock.now() + 10 * 60)
+    mine = my(c, 1)
+    assert mine["status"] == "hold" and mine["kept_until"] >= mine["eta_at"] + 15 * 60
+    jump(c, 2)
+    assert my(c, 2)["status"] == "promise" and gate(c, "enter", "AA-001-AA")["spot"] == spot
+
+
+def test_even_an_unreliable_driver_has_fifteen_minutes(c):
+    """The spot is never handed over earlier than 15 minutes after the driver's own time, whatever Bayes says."""
+    from uncertainty import kept_minutes
+    assert kept_minutes(.05, 10) == 25 and kept_minutes(.05, None) == 35
+    assert kept_minutes(.97, 10) > 35 and kept_minutes(.97, 45) == 60            # a reliable driver: longer, up to the hour
+
+
+def test_the_server_lives_through_the_time_nobody_looked(c):
+    """Nobody has the app open from 10:00 to 15:00: the promise got its spot 15 minutes before its time, and
+    the booking ended an hour later; the journal has the real times."""
+    assert ask(c, 1, 60)["ok"]
+    T = active("AA-001-AA")[0]["eta_at"]
+    jump(c, 5 * 60)
+    A.catch_up()                                         # what the server's own clock does every second
+    mine = A.conn.execute("SELECT * FROM bookings WHERE user_id=1 ORDER BY id DESC LIMIT 1").fetchone()
+    assert mine["status"] == "expired" and 0 <= mine["converted_at"] - (T - 15 * 60) <= 90
+    ts = {r["kind"]: r["ts"] for r in A.conn.execute("SELECT kind, ts FROM events")}
+    assert ts["expired"] - ts["promise_ready"] == pytest.approx(3600)
 
 
 def test_driver_after_a_handover_enters_and_pays_only_for_parking(c):
@@ -369,7 +403,7 @@ def test_new_promise_must_not_take_the_spot_of_an_earlier_one(c):
 def test_last_free_spot_can_be_promised_to_one_driver(c):
     """One spot is certainly free at T: the first driver gets the promise the quote offered (100%), the second is refused."""
     quiet_yard(free=1)
-    assert ask(c, 1, 40, "/api/promise/quote")["result"]["p"] == 1
+    assert ask(c, 1, 40, "/api/promise/quote")["result"]["p"] > .95        # free now: as sure as it ever says (never 100%)
     first, second = ask(c, 1, 40), ask(c, 2, 40)
     assert first["ok"], first
     assert not second["ok"]
@@ -403,7 +437,7 @@ def test_moving_a_promise_does_not_compete_with_itself(c):
     """The only free spot is promised to Nino. If she asks for another time her promise moves, so the chance is still 100%."""
     quiet_yard(free=1)
     insert_promise(A.clock.now() + 40 * 60)
-    assert ask(c, 2, 60, "/api/promise/quote")["result"]["p"] == 1
+    assert ask(c, 2, 60, "/api/promise/quote")["result"]["p"] > .95        # free now: as sure as it ever says (never 100%)
 
 
 # ---------------- the same rules by text (NLP) ----------------

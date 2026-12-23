@@ -102,7 +102,7 @@ def seed_world(conn, now, rnd, days=56):
     conn.execute("CREATE TABLE IF NOT EXISTS occupancy (ts REAL, weekday INTEGER, hour INTEGER,"
                  " exam INTEGER, rain INTEGER, busy INTEGER)")
     conn.execute("CREATE TABLE IF NOT EXISTS visits (arrive_ts REAL, leave_ts REAL, weekday INTEGER,"
-                 " role TEXT, user_id INTEGER, exam INTEGER, rain INTEGER)")
+                 " role TEXT, user_id INTEGER, exam INTEGER, rain INTEGER, real INTEGER DEFAULT 0)")      # real: happened in this yard
     conn.execute("CREATE TABLE IF NOT EXISTS attempts (day TEXT, weekday INTEGER, hour INTEGER,"
                  " exam INTEGER, tried INTEGER, away INTEGER)")
     today = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -112,7 +112,7 @@ def seed_world(conn, now, rnd, days=56):
         rain = int(rnd.random() < .3)
         want = day_demand(day, exam, rain, rnd)
         visits, away = simulate_day(want)
-        conn.executemany("INSERT INTO visits VALUES (?,?,?,?,?,?,?)",
+        conn.executemany("INSERT INTO visits VALUES (?,?,?,?,?,?,?,0)",
                          [(a.timestamp(), l.timestamp(), day.weekday(), role, None, exam, rain)
                           for a, l, role in visits])
         tried = {}
@@ -148,7 +148,7 @@ def seed_driver_history(conn, now, rnd):
                              " base_rate, arrived_at, left_at, hold_cost, park_cost, role) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                              (uid, plate, "B1", "history", "done", created, eta, .9, arrive, left, .3, 2.5, role))
                 wd = datetime.fromtimestamp(arrive).weekday()
-                conn.execute("INSERT INTO visits VALUES (?,?,?,?,?,?,?)", (arrive, left, wd, role, uid, 1, 0))
+                conn.execute("INSERT INTO visits VALUES (?,?,?,?,?,?,?,0)", (arrive, left, wd, role, uid, 1, 0))
             else:
                 conn.execute("INSERT INTO bookings (user_id, plate, spot_id, created_by, status, created_at, eta_at,"
                              " base_rate, left_at, hold_cost, role) VALUES (?,?,?,?,?,?,?,?,?,?,?)",

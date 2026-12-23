@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS bookings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER, plate TEXT, spot_id TEXT,
-    created_by TEXT,          -- app | guard | history (simulated past bookings)
+    created_by TEXT,          -- app | guard | admin (an invited guest) | history (simulated past bookings)
     status TEXT,              -- promise | hold | parked | done | cancelled | expired | released | failed
     created_at REAL, eta_at REAL, base_rate REAL,   -- created_at: start of the paid hold
     arrived_at REAL, left_at REAL,
@@ -40,14 +40,19 @@ CREATE TABLE IF NOT EXISTS bookings (
     quote REAL, quote_at REAL,               -- the amount last told to the driver at the exit, and when
     cash_chosen INTEGER DEFAULT 0,           -- the balance is too small and the driver said "I will pay in cash"
     sim_leave REAL);          -- "live yard" simulation only: when this anonymous car really leaves (hidden from the models)
+CREATE TABLE IF NOT EXISTS cars (        -- a driver's other cars; users.plate is the one they drive now
+    plate TEXT PRIMARY KEY, user_id INTEGER);
 CREATE TABLE IF NOT EXISTS cases (       -- a spot taken by a car nobody recognised: the guard looks for it
     booking_id INTEGER PRIMARY KEY, spot_id TEXT, since REAL, seen TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS calls (       -- a driver called the guard: "the barrier does not open" (closed_at: dealt with)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, user_id INTEGER, text TEXT DEFAULT '', closed_at REAL);
 CREATE TABLE IF NOT EXISTS payments (    -- one row per confirmed payment: from the app balance, or cash taken by the guard
     id INTEGER PRIMARY KEY AUTOINCREMENT, booking_id INTEGER, plate TEXT, ts REAL, amount REAL, method TEXT);
 CREATE TABLE IF NOT EXISTS phrases (     -- sentences the assistant learned from a tap (no driver is stored)
     text TEXT PRIMARY KEY, intent TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS tariffs (
-    id INTEGER PRIMARY KEY, start_h INTEGER, end_h INTEGER, price REAL, label TEXT);
+    id INTEGER PRIMARY KEY, start_h INTEGER, end_h INTEGER, price REAL, label TEXT,
+    manual INTEGER DEFAULT 0);               -- 1: typed in by the administrator, dynamic pricing leaves these hours alone
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS prices (      -- hourly prices chosen by ML + Optimization
@@ -92,13 +97,13 @@ def reset(conn, now, seed_live=True):
                        "DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS occupancy;"
                        "DROP TABLE IF EXISTS visits; DROP TABLE IF EXISTS attempts;"
                        "DROP TABLE IF EXISTS prices; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS cases;"
-                       "DROP TABLE IF EXISTS phrases; DROP TABLE IF EXISTS payments;")
+                       "DROP TABLE IF EXISTS phrases; DROP TABLE IF EXISTS payments; DROP TABLE IF EXISTS calls; DROP TABLE IF EXISTS cars;")
     conn.executescript(SCHEMA)
     for s in build_spots():
         conn.execute("INSERT INTO spots VALUES (?,?,?,?,?)",
                      (s["id"], s["zone"], s["kind"], s["type"], json.dumps(s["pts"])))
     conn.executemany("INSERT INTO users VALUES (?,?,?,?,?,?)", DEMO_USERS)
-    conn.executemany("INSERT INTO tariffs VALUES (?,?,?,?,?)", TARIFFS)
+    conn.executemany("INSERT INTO tariffs (id, start_h, end_h, price, label) VALUES (?,?,?,?,?)", TARIFFS)
 
     rnd = random.Random(7)
     regular = [r["id"] for r in conn.execute("SELECT id FROM spots WHERE type='regular'")]
@@ -126,6 +131,8 @@ def reset(conn, now, seed_live=True):
 def init(conn, now):
     if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         reset(conn, now)
-    if "cash_chosen" not in {r["name"] for r in conn.execute("PRAGMA table_info(bookings)")}:      # keep the demo data
-        conn.execute("ALTER TABLE bookings ADD COLUMN cash_chosen INTEGER DEFAULT 0")
-        conn.commit()
+    conn.executescript(SCHEMA)               # tables that a newer version added; the existing ones stay as they are
+    for table, column in (("bookings", "cash_chosen"), ("tariffs", "manual"), ("visits", "real")):      # keep the demo data
+        if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER DEFAULT 0")
+            conn.commit()

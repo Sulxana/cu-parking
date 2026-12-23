@@ -21,8 +21,9 @@ Agreed rules (2026-12-22):
   - promise threshold 90% (setting 'promise_threshold'); possible until tomorrow 22:00
   - free until the spot is assigned (T - 15 min); then the normal hold tariff
   - the arrival hour's parking price is fixed by the promise
-  - a late no-show's spot (P(no-show) >= 90%) is handed over only when a promise waits for it, and
-    only after the late driver was asked "are you still coming?" and did not answer for 5 minutes
+  - a late no-show's spot (P(no-show) >= 90%) is handed over only when a promise waits for it. The late
+    driver is asked "are you still coming?" first, but silence costs nothing: the spot stays theirs until
+    15 minutes after their own time at least, answer or not (2026-12-23)
   - a promise that cannot be kept by T + 15 min fails: the driver gets 1 GEL
   - one active booking or promise per driver
   - promises given earlier have priority: a new one is refused if it would take their spot
@@ -47,7 +48,7 @@ WAIT_MIN = 5           # "a spot is there" = free at most 5 minutes after the dr
 RELEASE_P = 0.90       # no-show probability at which a waiting promise may take a held spot
 ASK_P = 0.70           # a late driver this likely not to come is asked, if a promise will need the spot...
 ASK_AHEAD_MIN = 15     # ...within this many minutes
-ANSWER_MIN = 5         # minutes to answer before the spot may be handed over
+ANSWER_MIN = 5         # the question comes at least this many minutes before the spot is handed over
 COMPENSATION = 1.0     # GEL, when a promise fails
 MIN_AHEAD_MIN = 10
 SAMPLES = 400
@@ -56,6 +57,7 @@ HARM = 0.03            # a new promise may cost an earlier one at most this much
 SLACK = 0.05           # ...unless the earlier one stays within this distance of the threshold anyway
 RISK_EVERY_S = 15      # real seconds between risk checks of the waiting promises
 STEP_MIN = 5
+WIDE_H = 4             # hours on both sides of the asked time in which an alternative is looked for
 
 
 class Models:
@@ -63,6 +65,7 @@ class Models:
 
     def __init__(self):
         self.stay, self.rates, self.hour_pools, self._pools, self.usual = None, None, {}, {}, {}
+        self.real = 0                              # visits that really happened in this yard (the rest is simulated)
         self.last_risk_check = 0.0
 
     def fit(self, conn):
@@ -74,6 +77,7 @@ class Models:
             pools.setdefault(datetime.fromtimestamp(v["arrive_ts"]).hour, []).append((v["leave_ts"] - v["arrive_ts"]) / 60)
         self.hour_pools = {h: np.array(s) for h, s in pools.items()}
         self._pools = {}
+        self.real = sum(1 for v in visits if v["real"])
         # each demo driver's usual stay (median of their own visits), for the price estimate before booking
         self.usual = {uid: float(np.median(v)) for uid, v in self.stay.own.items() if len(v) >= 3}
         return self
@@ -119,17 +123,21 @@ def history(conn, user_id):
 
 
 def no_show(conn, b, now, rel=None):
-    """The chance that the driver of this held spot will not come: reliability + how late they are +
-    (if we asked them and they stay silent) their silence. The only place where it is computed."""
+    """The chance that the driver of this held spot will not come: reliability + how late they are.
+    The only place where it is computed."""
     rel = rel or _reliability(conn, b["user_id"])
-    eta_min = (b["eta_at"] - b["created_at"]) / 60 if b["eta_at"] else None
-    p = uncertainty.no_show_probability(rel["p_show"], (now - b["created_at"]) / 60, eta_min)
-    return uncertainty.after_silence(p) if silent(b, now) else p
+    return uncertainty.no_show_probability(rel["p_show"], (now - b["created_at"]) / 60, _eta_min(b))
 
 
-def silent(b, now):
-    """Asked, and no answer in time (an answer clears asked_at)."""
-    return b["asked_at"] is not None and now - b["asked_at"] >= ANSWER_MIN * 60
+def _eta_min(b):
+    return (b["eta_at"] - b["created_at"]) / 60 if b["eta_at"] else None
+
+
+def kept_until(conn, b, rel=None):
+    """Until when this held spot belongs to its driver, even if a promise waits and nobody answers us."""
+    p_show = (rel or _reliability(conn, b["user_id"]))["p_show"]
+    until = b["created_at"] + uncertainty.kept_minutes(p_show, _eta_min(b), RELEASE_P, pricing.MAX_HOLD_MIN, GRACE_MIN) * 60
+    return max(until, b["asked_at"] + ANSWER_MIN * 60) if b["asked_at"] is not None else until
 
 
 def _user(conn, user_id):
@@ -142,8 +150,8 @@ def world(conn, now, models, exclude_booking=None):
     spots = {r["id"]: r["type"] for r in conn.execute("SELECT id, type FROM spots")}
     parked, holds, promises, ids, known = [], [], [], [], []
     for b in conn.execute("SELECT * FROM bookings WHERE status IN ('parked','hold','promise') ORDER BY eta_at, id").fetchall():
-        if b["id"] == exclude_booking:
-            continue
+        if b["id"] == exclude_booking or b["status"] == "promise" and b["eta_at"] > horizon_end(now):
+            continue                                         # a guest invited for the day after tomorrow changes nothing yet
         role = b["role"] or "student"
         if b["status"] == "parked":
             pool = models.pool(b["id"], b["arrived_at"], role, b["user_id"])
@@ -152,30 +160,29 @@ def world(conn, now, models, exclude_booking=None):
         elif b["status"] == "hold":
             rel = _reliability(conn, b["user_id"])
             m = (now - b["created_at"]) / 60
-            eta_min = (b["eta_at"] - b["created_at"]) / 60 if b["eta_at"] else None
+            eta_min = _eta_min(b)
             p_come = 1 - no_show(conn, b, now, rel)
             known.append((b["eta_at"] or b["created_at"] + 20 * 60, p_come))
-            rel_min = uncertainty.release_minute(rel["p_show"], eta_min, RELEASE_P)
-            free_if_noshow = b["created_at"] + (rel_min if rel_min is not None else pricing.MAX_HOLD_MIN) * 60
+            free_if_noshow = kept_until(conn, b, rel)
             pool = models.pool(("h", b["id"]), b["eta_at"] or now, role, b["user_id"])
             holds.append((b["spot_id"], b["id"], p_come,
                           lambda rng, n, c=b["created_at"], mm=m, e=eta_min:
                           np.maximum(now, c + uncertainty.sample_arrival_minutes(rng, n, mm, e) * 60),
                           lambda rng, n, p=pool: rng.choice(p, n), max(now, free_if_noshow)))
         else:
-            promises.append(_plan(conn, now, models, _user(conn, b["user_id"]), b["eta_at"], b["id"]))
+            promises.append(_plan(conn, now, models, _user(conn, b["user_id"]), b["eta_at"], b["id"], parking.types_of(conn, b), role))
             ids.append(b["id"])
             known.append((promises[-1][0], promises[-1][3]))
     return {"spots": spots, "parked": parked, "holds": holds, "promises": promises, "promise_ids": ids,
             "rate": models.rates.per_minute, "walkin_stay": models.walkin_stay, "known": known}
 
 
-def _plan(conn, now, models, user, T, booking_id=None):
+def _plan(conn, now, models, user, T, booking_id=None, types=None, role=None):
     """One promise as the simulation sees it: (T, spot types, key, P(comes), stay sampler). The key is the
     driver, so the futures are the same before the promise is given (a question) and after it."""
     uid = user["id"] if user else None
-    pool = models.pool(("p", uid or booking_id), T, user["role"] if user else "student", uid)
-    return (max(T, now + 60), allowed_types(user) if user else ["regular"], ("u", uid) if uid else ("b", booking_id),
+    pool = models.pool(("p", uid or booking_id), T, user["role"] if user else role or "student", uid)
+    return (max(T, now + 60), types or allowed_types(user), ("u", uid) if uid else ("b", booking_id),
             _reliability(conn, uid)["p_show"], lambda rng, n, p=pool: rng.choice(p, n))
 
 
@@ -263,6 +270,9 @@ def quote(conn, now, models, user_id, T):
     p_T = dict(curve)[T]
     price_at = parking.price_at(conn)
     nearest, best = best_alternative(curve, T, price_at, theta, harmless)
+    if not nearest:                                          # nothing safe around T (the busiest hours): look wider
+        wide = [t for t in (T + k * 900 for k in range(-WIDE_H * 4, WIDE_H * 4 + 1)) if soonest <= t <= end and t not in dict(curve)]
+        nearest, best = best_alternative(list(zip(wide, _simulate(w, now, types, wide)["p"])), T, price_at, theta, harmless)
     taken = p_T >= theta and not harmless(T)                 # a spot is likely, but it is somebody's promise
     return {"t": T, "p": round(p_T, 3), "theta": theta, "ok": p_T >= theta and not taken, "taken": taken, "types": types,
             "curve": [{"t": t, "p": round(p, 3)} for t, p in curve],
@@ -363,13 +373,12 @@ def ask_late(conn, now):
         return 0
     kinds = {r["id"]: r["type"] for r in conn.execute("SELECT id, type FROM spots")}
     busy = {r[0] for r in conn.execute("SELECT spot_id FROM bookings WHERE status IN ('hold','parked')")}
-    holds = sorted(((no_show(conn, h, now), h) for h in conn.execute("SELECT * FROM bookings WHERE status='hold'").fetchall()),
-                   key=lambda x: -x[0])
+    holds = sorted(((no_show(conn, h, now), h) for h in conn.execute(
+        "SELECT * FROM bookings WHERE status='hold' AND created_by != 'admin'").fetchall()), key=lambda x: -x[0])
     supply = [s for s in kinds if s not in busy] + [h["spot_id"] for _, h in holds if h["asked_at"] is not None]
     asked = 0
     for b in waiting:
-        user = _user(conn, b["user_id"])
-        types = allowed_types(user) if user else ["regular"]
+        types = parking.types_of(conn, b)
         have = next((s for s in supply if kinds[s] in types), None)
         if have:
             supply.remove(have)
@@ -384,16 +393,16 @@ def ask_late(conn, now):
 
 
 def _release_candidate(conn, now, types):
-    """A held spot whose driver will almost surely not come (Bayes) and did not answer, of a type the
-    waiting driver may use."""
+    """The held spot whose driver is the least likely to come (Bayes), of a type the waiting driver may use.
+    First the ones that were asked and have had their time."""
     best = None
     for h in conn.execute("SELECT b.*, s.type AS spot_type FROM bookings b JOIN spots s ON s.id=b.spot_id"
-                          " WHERE b.status='hold'").fetchall():
+                          " WHERE b.status='hold' AND b.created_by != 'admin'").fetchall():       # an invited guest's spot is never taken
         if h["spot_type"] not in types:
             continue
-        p = no_show(conn, h, now)
-        if best is None or (silent(h, now), p) > (silent(best[0], now), best[1]):
-            best = (h, p)
+        found = (h["asked_at"] is not None and now >= kept_until(conn, h), no_show(conn, h, now))
+        if best is None or found > best[1:]:
+            best = (h, *found)
     return best
 
 
@@ -404,8 +413,16 @@ def tick(conn, now, models):
     due = conn.execute("SELECT * FROM bookings WHERE status='promise' AND eta_at - ? <= ? ORDER BY eta_at, id",
                        (LEAD_MIN * 60, now)).fetchall()
     for b in due:
-        user = _user(conn, b["user_id"])
-        types = allowed_types(user) if user else ["regular"]
+        # rules P5, P6: too late is too late, also if a spot is free by now (nobody waits hours for it)
+        failed, kb = knowledge.decide_failure(now > b["eta_at"] + GRACE_MIN * 60, assigned=False)
+        if failed:
+            comp = COMPENSATION if kb.holds("compensate") and b["user_id"] else 0.0
+            conn.execute("UPDATE bookings SET status='failed', left_at=?, compensation=? WHERE id=?", (now, comp, b["id"]))
+            conn.execute("UPDATE users SET balance = balance + ? WHERE id=?", (comp, b["user_id"]))
+            log(conn, now, "promise_failed", plate=b["plate"], comp=comp)
+            changed = True
+            continue
+        types = parking.types_of(conn, b)
         spot = parking.suggest_spot(conn, types)              # A*: the best free one, the driver's own kind first
         if spot:
             parking.give_spot(conn, now, b, spot)
@@ -413,8 +430,8 @@ def tick(conn, now, models):
             continue
         cand = _release_candidate(conn, now, types)
         if cand:
-            h, p = cand
-            ok, kb = knowledge.decide_release(True, False, p >= RELEASE_P, silent(h, now))
+            h, waited, p = cand
+            ok, kb = knowledge.decide_release(True, False, p >= RELEASE_P, h["asked_at"] is not None, waited)
             if ok:
                 minutes = (now - h["created_at"]) / 60
                 cost = parking._charge(conn, h, 0.0 if h["free"] else pricing.hold_cost(h["base_rate"], minutes))
@@ -423,14 +440,6 @@ def tick(conn, now, models):
                 log(conn, now, "released", plate=h["plate"], spot=h["spot_id"], p=min(99, round(p * 100)), to=b["plate"])
                 parking.give_spot(conn, now, b, h["spot_id"])
                 changed = True
-                continue
-        failed, kb = knowledge.decide_failure(now > b["eta_at"] + GRACE_MIN * 60, assigned=False)
-        if failed:                                           # rules P5, P6
-            comp = COMPENSATION if kb.holds("compensate") and b["user_id"] else 0.0
-            conn.execute("UPDATE bookings SET status='failed', left_at=?, compensation=? WHERE id=?", (now, comp, b["id"]))
-            conn.execute("UPDATE users SET balance = balance + ? WHERE id=?", (comp, b["user_id"]))
-            log(conn, now, "promise_failed", plate=b["plate"], comp=comp)
-            changed = True
     # risk watch: how likely is each waiting promise now? (400 futures, not every second)
     if time.time() - models.last_risk_check >= RISK_EVERY_S:
         models.last_risk_check = time.time()
@@ -453,12 +462,12 @@ def live_yard(conn, now, models, at_exit=()):
     """Simulation for the demo ("live yard"): anonymous cars really leave, at a time drawn once
     from the departure model (hidden from the models), and the exit camera records it.
     The demo drivers never leave by themselves: the presenters move their toy cars. Neither do cars
-    the guard let in: they pay the guard in cash. at_exit: plates now standing at the exit barrier."""
+    the guard or the administrator let in: they pay the guard in cash. at_exit: plates now standing at the exit barrier."""
     if not live_on(conn):
         return False
     changed = False
     for b in conn.execute("SELECT * FROM bookings WHERE status='parked' AND user_id IS NULL"
-                          " AND created_by != 'guard'").fetchall():
+                          " AND created_by NOT IN ('guard','admin')").fetchall():
         if b["plate"] in at_exit:
             continue
         leave = b["sim_leave"]
