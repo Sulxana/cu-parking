@@ -1248,7 +1248,7 @@ def demo_plate(rnd):
     return f"{rnd.choice(letters)}{rnd.choice(letters)}-{rnd.randint(100, 999)}-{rnd.choice(letters)}{rnd.choice(letters)}"
 
 
-JURY_STAY_MIN = 360      # the jury scene: the anonymous cars leave this much later, so the yard changes only by the jury's cars
+JURY_STAY_MIN = 3 * 24 * 60      # the jury scene: the anonymous cars stay for days, so the yard changes only by the jury's cars
 
 
 def api_demo_state(now, jury=False):

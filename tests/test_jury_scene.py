@@ -21,9 +21,9 @@ def state(c, user, role="driver"):
 
 
 @pytest.mark.parametrize("third,leaves", [(3, 1), (3, 2), (1, 2), (2, 3)])
-@pytest.mark.parametrize("pause", [0, 30, 75])
+@pytest.mark.parametrize("pause", [0, 30, 75, 580])
 def test_the_spot_of_the_jury_car_that_leaves_goes_to_the_third(c, third, leaves, pause):
-    """pause: demo minutes that pass (at x10: up to 9 real minutes) before the third driver asks."""
+    """pause: demo minutes that pass (at x10: up to 9 real minutes; the last one is 20:00) before the third driver asks."""
     assert c.post("/api/admin/demo", json={"jury": True}).get_json()["ok"]
     c.post("/api/admin/clock", json={"speed": 1})
     s = state(c, third)
