@@ -121,7 +121,7 @@ def test_the_other_car_of_the_same_driver(c):  # noqa: F811
     r = gate(c, "enter", "ZZ-111-ZZ")
     assert r["open"] and r["spot"] == spot
     assert (user(c, 1)["plate"], user(c, 1)["cars"], my(c, 1)["plate"]) == ("ZZ-111-ZZ", ["AA-001-AA"], "ZZ-111-ZZ")
-    assert admin(c)["lanes"]["enter"]["name"] == "გიორგი"
+    assert admin(c)["lanes"]["enter"]["name"] == "ჟიური N1"
     assert gate(c, "enter", "AA-001-AA")["reason"] == "no_booking"
     guest = post(c, "/api/guard/register", plate="AA-001-AA", name="")["result"]
     assert guest["kind"] == "guest" and my(c, 1)["plate"] == "ZZ-111-ZZ"                     # pays in cash, like any other car

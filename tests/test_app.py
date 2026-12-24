@@ -297,7 +297,7 @@ def test_barrier_camera_watches_then_opens_once(c, monkeypatch):
     assert c.get("/gate").status_code == 200
     c.post("/api/book", json={"user_id": 1, "spot_id": free_regular(c)[0]})
     look = c.post("/api/camera", json={"image": "x", "act": False}).get_json()
-    assert look["gate"] is None and look["driver"] == "გიორგი"
+    assert look["gate"] is None and look["driver"] == "ჟიური N1"
     assert c.get("/api/state?role=admin").get_json()["parked_list"] == [] or all(
         p["plate"] != "AA-001-AA" for p in c.get("/api/state?role=admin").get_json()["parked_list"])
     act = c.post("/api/camera", json={"image": "x", "gate": "enter", "act": True}).get_json()

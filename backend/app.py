@@ -495,7 +495,10 @@ def phone_page():
 @app.get("/api/phone")
 def api_phone():
     ip = phone["ip"]
-    return jsonify({"ip": ip, "url": f"https://{ip}:{PHONE_PORT}" if ip else None, "hotspot": ip == make_cert.HOTSPOT})
+    with lock:                    # the drivers of the three toy cars: each gets a code that opens their own account
+        drivers = [dict(r) for r in conn.execute("SELECT id, name FROM users WHERE id IN (1, 2, 3) ORDER BY id")]
+    return jsonify({"ip": ip, "url": f"https://{ip}:{PHONE_PORT}" if ip else None, "hotspot": ip == make_cert.HOTSPOT,
+                    "drivers": drivers})
 
 
 @app.get("/gate")

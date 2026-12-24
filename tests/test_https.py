@@ -92,3 +92,9 @@ def test_another_wifi_needs_no_restart(network, tmp_path):
 
 def test_phone_page_opens():
     assert A.app.test_client().get("/phone").status_code == 200
+
+
+def test_every_toy_car_driver_has_a_code():
+    """The QR page shows one code per toy car; it gives away nothing but the names."""
+    got = A.app.test_client().get("/api/phone").get_json()["drivers"]
+    assert [d["id"] for d in got] == [1, 2, 3] and all(set(d) == {"id", "name"} and d["name"] for d in got)

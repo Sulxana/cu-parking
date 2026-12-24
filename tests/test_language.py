@@ -38,7 +38,7 @@ def test_a_problem_calls_the_guard(c, text):  # noqa: F811
     r = say(c, 1, text)
     assert r["ok"] and r["reply"] == "nlp_problem" and my(c, 1)["status"] == "hold"
     call, = c.get("/api/state?role=guard").get_json()["calls"]
-    assert (call["name"], call["plate"], call["spot"], call["text"]) == ("გიორგი", "AA-001-AA", spot, text)
+    assert (call["name"], call["plate"], call["spot"], call["text"]) == ("ჟიური N1", "AA-001-AA", spot, text)
     assert "calls" not in c.get("/api/state?user_id=2").get_json()                      # not the other drivers' business
     assert c.get("/api/state?user_id=1").get_json()["my_call"] and not c.get("/api/state?user_id=2").get_json()["my_call"]
     assert c.post("/api/guard/solved", json={"id": call["id"]}).get_json()["ok"]

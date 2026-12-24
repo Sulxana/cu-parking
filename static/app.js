@@ -14,6 +14,8 @@ const tabStore = {
 let lang = store.get('cu-lang', 'ka');
 let role = tabStore.get('cu-role', 'driver');
 let userId = +tabStore.get('cu-user', '1');
+const fromCode = /^\?u=(\d{1,6})$/.exec(location.search);      // a driver's own QR code: open the app as this driver
+if (fromCode) { role = 'driver'; userId = +fromCode[1]; history.replaceState(null, '', '/'); }      // later changes in the menu survive a reload
 tabStore.set('cu-role', role); tabStore.set('cu-user', userId);      // fix them for this tab
 let seenReceipt = +store.get('cu-receipt', '0');
 let S = null, sel = null, eta = null, guestOpen = false, busy = false, laneSeen = 0;

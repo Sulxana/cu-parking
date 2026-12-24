@@ -52,8 +52,8 @@ def lanes(c, role="guard"):
 def test_booked_car_enters_by_itself_and_the_guard_sees_who(c):
     driver_in(c, 0)
     x = lanes(c)["enter"]
-    assert x["open"] and x["name"] == "გიორგი" and x["plate"] == "AA-001-AA" and x["spot"]
-    assert c.get("/api/state?role=guard").get_json()["moves"][0]["name"] == "გიორგი"
+    assert x["open"] and x["name"] == "ჟიური N1" and x["plate"] == "AA-001-AA" and x["spot"]
+    assert c.get("/api/state?role=guard").get_json()["moves"][0]["name"] == "ჟიური N1"
 
 
 def test_car_without_booking_is_let_in_by_plate_and_the_meter_starts(c):
