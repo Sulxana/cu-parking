@@ -1197,27 +1197,34 @@ def demo_plate(rnd):
     return f"{rnd.choice(letters)}{rnd.choice(letters)}-{rnd.randint(100, 999)}-{rnd.choice(letters)}{rnd.choice(letters)}"
 
 
-def api_demo_state(now):
+JURY_STAY_MIN = 360      # the jury scene: the anonymous cars leave this much later, so the yard changes only by the jury's cars
+
+
+def api_demo_state(now, jury=False):
     """10:20, the busiest hour: every spot a student may use is taken. Luka booked at 10:00 and said
     he would come at 10:10 (he is unreliable and late); Ana parked in the accessible spot; the VIP
     spots wait for leadership. Four visitors and a few students will leave at 10:47-11:04 (the
-    "live yard" lets them really leave), so a promise for 11:00 is safe while booking now is not."""
+    "live yard" lets them really leave), so a promise for 11:00 is safe while booking now is not.
+    jury: exactly two spots (B10, D6) are free. Two jury members take them, the third one gets a promise,
+    and the spot of whoever leaves goes to the third."""
     import random
     rnd = random.Random(2412)
     d0 = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    conn.execute("UPDATE users SET balance = 15 WHERE id = 6")
-    parking.book(conn, d0 + 600 * 60, 6, "B10", 10)                        # Luka: 10:00, "I'll be there at 10:10"
+    if not jury:
+        conn.execute("UPDATE users SET balance = 15 WHERE id = 6")
+        parking.book(conn, d0 + 600 * 60, 6, "B10", 10)                    # Luka: 10:00, "I'll be there at 10:10"
     parking.book(conn, d0 + 590 * 60, 4, "C1", 10)                         # Ana: accessible spot, arrived on time
     parking.gate_enter(conn, d0 + 600 * 60, "DD-004-DD")
     # Davit (the yellow truck) is recorded on D6, 7 m from B10: for the scene "somebody stands on my spot"
-    parking.book(conn, d0 + 605 * 60, 3, "D6", 5)
-    parking.gate_enter(conn, d0 + 609 * 60, "CC-003-CC")
+    if not jury:
+        parking.book(conn, d0 + 605 * 60, 3, "D6", 5)
+        parking.gate_enter(conn, d0 + 609 * 60, "CC-003-CC")
     free = [r["id"] for r in conn.execute("SELECT id FROM spots WHERE type='regular' AND id NOT IN ('B10', 'D6') ORDER BY id")]
     rnd.shuffle(free)
     k = 0
     for n, role, arrive, leave in DEMO_COHORTS:
         for i in range(n):
-            a, l = d0 + arrive[i] * 60, d0 + leave[i] * 60
+            a, l = d0 + arrive[i] * 60, d0 + (leave[i] + (JURY_STAY_MIN if jury else 0)) * 60
             conn.execute("INSERT INTO bookings (plate, spot_id, created_by, status, created_at, base_rate, arrived_at,"
                          " role, kind, sim_leave) VALUES (?,?,?,?,?,?,?,?,?,?)",
                          (demo_plate(rnd), free[k], "app", "parked", a - 600, 0.9, a, role, "now", l))
@@ -1227,14 +1234,16 @@ def api_demo_state(now):
 
 @app.post("/api/admin/demo")
 def api_demo():
-    """One click before the defense: the peak-hour morning of the defense story (see api_demo_state)."""
+    """One click before the defense: the peak-hour morning of the defense story (see api_demo_state).
+    {"jury": true}: the scene in which three jury members play the drivers."""
+    jury = body().get("jury") is True
     with lock:
         clock.reset(10, 20, speed=10)          # peak hour, 1 s = 10 s
         now = clock.now()
         clear_lanes()
         db.reset(conn, now, seed_live=False)
         recompute()
-        api_demo_state(now)
+        api_demo_state(now, jury)
         keep_simulation()
         db.log(conn, now, "demo")
         conn.commit()

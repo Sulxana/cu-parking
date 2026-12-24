@@ -5,10 +5,14 @@ that passes on Wednesday must not start to fail at midnight. Any other day:
 """
 import os
 import sys
+import tempfile
 from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 import clock  # noqa: E402
+import db  # noqa: E402
+
+db.DB_PATH = os.path.join(tempfile.mkdtemp(), "test.db")   # for every test file: the real demo database is never touched
 
 DAY = datetime.strptime(os.environ.get("CU_DAY", "2026-12-24"), "%Y-%m-%d")
 

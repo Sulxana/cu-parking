@@ -802,6 +802,7 @@ function adminView() {
   if (adminTab === 'manage') return `${tabs}
     <div class="card stack"><p class="h3 tight">${t('demo_time')}</p>
       <button type="button" class="btn acc full" data-act="demo">${t('demo_prep')}</button>
+      <button type="button" class="btn ghost full" data-act="demo" data-jury="1">${t('demo_jury')}</button>
       <div class="seg3">${[1, 10, 60].map(v => `<button type="button" class="${S.speed === v ? 'on' : ''}" data-speed="${v}">×${v}</button>`).join('')}</div>
       <div class="grid2"><button type="button" class="btn sm" data-act="jump">+15 ${t('min')}</button><button type="button" class="btn sm ghost" data-act="reset">${t(askReset ? 'restart_sure' : 'restart')}</button></div>
       <button type="button" class="tgl wide ${S.live ? 'on' : ''}" data-act="live" aria-pressed="${S.live}"><span></span>${t('live_yard')}<small>${t('live_sub')}</small></button></div>
@@ -1204,7 +1205,7 @@ $('panel').addEventListener('click', async e => {
   else if (a === 'recompute') { const j = await api('/api/admin/recompute'); if (j.ok) toast(t('ev_recompute')); }
   else if (b.dataset.speed) await api('/api/admin/clock', { speed: +b.dataset.speed });
   else if (a === 'jump') await api('/api/admin/clock', { jump: 15 });
-  else if (a === 'demo') { const j = await api('/api/admin/demo'); if (j.ok) { seenReceipt = 0; store.set('cu-receipt', 0); sel = null; best = null; chat = null; toast(t('demo_ready')); } }
+  else if (a === 'demo') { const j = await api('/api/admin/demo', { jury: !!b.dataset.jury }); if (j.ok) { seenReceipt = 0; store.set('cu-receipt', 0); sel = null; best = null; chat = null; toast(t(b.dataset.jury ? 'demo_jury_ready' : 'demo_ready')); } }
   else if (a === 'reset') { askReset = false; await api('/api/admin/reset'); seenReceipt = 0; store.set('cu-receipt', 0); sel = null; }
   else if (b.dataset.type) await api('/api/admin/spot', { spot_id: sel, type: b.dataset.type });
   else if (a === 'tariffs') { const j = await api('/api/admin/tariffs', { tariffs: S.tariffs.map(x => ({ id: x.id, price: $('tf-' + x.id).value })) }); if (j.ok) toast(t('saved')); }
