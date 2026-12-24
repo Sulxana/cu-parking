@@ -647,7 +647,7 @@ function laneCard(x) {
   const sum = (k, v) => `<div class="sum"><span>${k}</span><b>${v}</b></div>`;
   const near = (x.similar || []).length ? `<p class="mut" style="margin:0">${t(x.kind === 'enter' ? 'g_similar_out' : 'g_similar')}</p><div class="chips" style="flex-wrap:wrap">${x.similar.map(s => `<button type="button" class="alt" data-check="${esc(s.plate)}">${esc(s.plate)}<small>${esc(s.spot)}</small></button>`).join('')}</div>` : '';
   const why = x.why && x.why.length ? `<div class="why">${x.why.map(k => `<span class="wchip ${x.open ? 'ok' : 'bad'}">${x.open ? '✓' : '✕'} ${t('kb_' + k)}</span>`).join('')}</div>` : '';
-  const card = (cls, inner) => `<div class="card stack gcard ${cls} ${x.n > laneSeen ? 'enter' : ''}">${inner}</div>`;
+  const card = (cls, inner) => `<div data-key="${x.kind}-${esc(x.plate)}" class="card stack gcard ${cls} ${x.n > laneSeen ? 'enter' : ''}">${inner}</div>`;
   const gateTxt = `<span class="badge ${x.open ? 'ok' : 'bad'}">${t(x.open ? 'g_open' : 'g_closed')}</span>`;
   if (x.reason === 'confirm') return card('wait', head(t('confirm_title', { c: Math.round(x.confidence * 100) }), '') + who + `<p class="mut" style="margin:0">${t(x.kind === 'exit' ? 'r_confirm_exit' : 'r_confirm')}</p><button type="button" class="btn acc full" data-act="confirm">${t(x.kind === 'exit' ? 'g_yes_this' : 'confirm_btn')}</button>`);
   if (x.kind === 'enter') {
@@ -865,6 +865,37 @@ function replacePanel(html) {
   if ($('adTo') && $('ad-spot') && $('ad-spot').value) $('adTo').textContent = $('ad-spot').value;
   if (act && $(act)) { $(act).focus({ preventScroll: true }); if (caret != null) try { $(act).setSelectionRange(caret, caret); } catch (e) {} }
 }
+/* the guard's and the administrator's screens change every second (the bills grow). Only what is different is
+   changed, and every other element stays the same one: an open list of spots, a finger on a button or a
+   half-typed name is not disturbed */
+const keyOf = e => e.id || e.dataset?.key || '';
+let waiting = false;                                       // a list somebody is choosing from was left as it is
+function morph(o, n) {
+  if (o.tagName === 'SELECT' && o === document.activeElement) { if (!o.isEqualNode(n)) waiting = true; return; }
+  const chosen = o.tagName === 'SELECT' ? o.value : null;
+  for (const a of [...o.attributes]) if (!n.hasAttribute(a.name) && !(a.name === 'open' && o.id)) o.removeAttribute(a.name);
+  for (const a of n.attributes) if (o.getAttribute(a.name) !== a.value && !(a.name === 'open' && o.id)) o.setAttribute(a.name, a.value);
+  if (o.id === 'camSlot' && camState.stream && o.contains(camVideo)) return;      // the live picture
+  let cur = o.firstChild;
+  for (const c of [...n.childNodes]) {
+    const k = keyOf(c);
+    let m = cur;
+    if (k) while (m && keyOf(m) !== k) m = m.nextSibling;
+    if (m && m.nodeName === c.nodeName && keyOf(m) === k) {
+      while (cur !== m) { const next = cur.nextSibling; cur.remove(); cur = next; }
+      if (m.nodeType === 1) morph(m, c); else if (m.nodeValue !== c.nodeValue) m.nodeValue = c.nodeValue;
+      cur = m.nextSibling;
+    } else o.insertBefore(c, cur);
+  }
+  while (cur) { const next = cur.nextSibling; cur.remove(); cur = next; }
+  if (chosen !== null) { if ([...o.options].some(x => x.value === chosen)) o.value = chosen; else o.selectedIndex = 0; }
+}
+function updatePanel(html) {
+  const tpl = document.createElement('template'); tpl.innerHTML = html;
+  const next = $('panel').cloneNode(false); next.appendChild(tpl.content);
+  waiting = false; morph($('panel'), next);
+  if ($('adTo') && $('ad-spot') && $('ad-spot').value) $('adTo').textContent = $('ad-spot').value;
+}
 /* the card without its live values: when this changes (the lot fills up, a promise becomes risky),
    the card is drawn again; otherwise only the live values change */
 function shapeOf(root) {
@@ -891,12 +922,12 @@ function render(force) {
   }
   const html = role === 'guard' ? guardView() : adminView();
   if (html === lastHtml && !force) return;
-  replacePanel(html);
+  if (force || lastKey !== role) { waiting = false; replacePanel(html); } else updatePanel(html);
   if (lastKey !== role) { panel.querySelectorAll(':scope > :not(.g-main, .g-side), .g-main > *, .g-side > *').forEach((c, i) => { c.classList.add('enter'); c.style.animationDelay = i * 35 + 'ms'; }); lastKey = role; }
-  lastHtml = html;
+  lastHtml = waiting ? '' : html;
   if (role === 'guard') laneSeen = Math.max(laneSeen, ...Object.values(S.lanes).map(x => x.n || 0));
-  const gd = $('guest'); if (gd) gd.addEventListener('toggle', () => { guestOpen = gd.open; });
-  const cb = $('camBox'); if (cb) cb.addEventListener('toggle', () => { camState.open = cb.open; });
+  const gd = $('guest'); if (gd) gd.ontoggle = () => { guestOpen = gd.open; };
+  const cb = $('camBox'); if (cb) cb.ontoggle = () => { camState.open = cb.open; };
   const slot = $('camSlot'); if (slot && camState.stream && camVideo.parentNode !== slot) slot.appendChild(camVideo);
   const cf = $('camFile'); if (cf) cf.onchange = () => { const f = cf.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => scan('enter', r.result); r.readAsDataURL(f); cf.value = ''; };
 }
