@@ -144,7 +144,8 @@ const post = async (url, data) => (await fetch(url, { method: 'POST', headers: {
 
 const CAM = 'gate-' + Math.random().toString(36).slice(2);      // the server lets the last frames of this camera vote together
 const STABLE_SURE = 3, STABLE_UNSURE = 4, EMPTY_TO_RESET = 2, OPEN_MS = 5000, GAP_MS = 300, READ_MS = 4000;
-let mode = store.get('cu-gate-mode', 'enter');
+const fixed = new URLSearchParams(location.search).get('mode'), paired = fixed === 'enter' || fixed === 'exit';      // one of two phones: each has its own direction
+let mode = paired ? fixed : store.get('cu-gate-mode', 'enter');
 let running = false, streak = { label: null, n: 0 }, empty = 0, locked = null, refused = false, closeT = null, pending = null, laneN = null, readUntil = 0, tuning = false, room = null, taking = false;
 
 document.documentElement.lang = lang;
@@ -156,8 +157,8 @@ $('back').textContent = t('back');
 for (const b of $('mode').children) b.textContent = t(b.dataset.m);
 
 function setMode(m) {
-  mode = m; store.set('cu-gate-mode', m); locked = null; laneN = null; refused = false; streak = { label: null, n: 0 };
-  for (const b of $('mode').children) b.classList.toggle('on', b.dataset.m === m);
+  mode = m; if (!paired) store.set('cu-gate-mode', m); locked = null; laneN = null; refused = false; streak = { label: null, n: 0 };
+  for (const b of $('mode').children) { b.classList.toggle('on', b.dataset.m === m); b.hidden = paired && b.dataset.m !== m; b.disabled = paired; }
   idle();
 }
 $('mode').onclick = e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); };
@@ -253,8 +254,10 @@ function lane(x) {
 async function decide(image, seen) {
   locked = seen.plate; refused = false;                    // one decision per car, until the lane is empty
   if (laneN === null) laneN = -1;
-  const r = await post('/api/camera', { image, gate: mode, act: true, cam: CAM });
-  if (r.ok && r.gate) lane(r.lane);
+  const r = await post('/api/camera', { image, gate: mode, act: true, cam: CAM, paired });
+  if (r.error === 'gate_offline') { locked = null; streak = { label: null, n: 0 }; readUntil = performance.now() + READ_MS; status('bad', app('e_gate_offline')); }
+  else if (r.passing) { readUntil = performance.now() + READ_MS; status('', app('g_passing'), app('g_passing_sub')); }
+  else if (r.ok && r.gate) lane(r.lane);
 }
 
 async function tick() {

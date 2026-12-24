@@ -29,7 +29,9 @@ a.back{color:#1d4ed8;padding:10px}
 <div class="codes" id="codes" hidden></div>
 <ol id="steps" hidden></ol>
 <div class="codes" id="gate" hidden>
- <div class="code small"><h2 id="tGate"></h2><div id="qGate"></div><div class="url" id="uGate"></div></div>
+ <div class="code small"><h2 id="tIn"></h2><div id="qIn"></div></div>
+ <div class="code small"><h2 id="tOut"></h2><div id="qOut"></div></div>
+ <div class="code small"><h2 id="tGate"></h2><div id="qGate"></div></div>
 </div>
 <p class="off" id="off" role="status" hidden></p>
 <a class="back" href="/" id="back"></a>
@@ -38,19 +40,19 @@ a.back{color:#1d4ed8;padding:10px}
 const $ = id => document.getElementById(id);
 const LANG = (() => { try { return localStorage.getItem('cu-lang') === 'en' ? 'en' : 'ka' } catch (e) { return 'ka' } })();
 const T = {
-  ka: { title: 'დაასკანერე შენი კოდი', cars: ['ლურჯი სატვირთო', 'წითელი მანქანა', 'ყვითელი სატვირთო'], gate: 'შლაგბაუმის კამერა', back: 'აპში დაბრუნება',
+  ka: { title: 'დაასკანერე შენი კოდი', cars: ['ლურჯი სატვირთო', 'წითელი მანქანა', 'ყვითელი სატვირთო'], gate: 'ერთი კამერა ორივესთვის', in: 'შესვლის კამერა', out: 'გასვლის კამერა', back: 'აპში დაბრუნება',
     wifi: 'ტელეფონი იმავე Wi-Fi-ს შეუერთე, რომელზეც ლეპტოპია.', hot: 'ტელეფონი ლეპტოპის Mobile hotspot-ს შეუერთე.',
     scan: 'კამერით დაასკანერე კოდი.', warn: 'გაფრთხილებაზე აირჩიე „Advanced → Proceed“.',
     none: 'ლეპტოპი ქსელში არ არის. შეუერთე Wi-Fi-ს ან ჩართე Mobile hotspot, კოდი თვითონ გამოჩნდება.',
     down: 'სერვერი არ პასუხობს. ჩართე start.bat, კოდი თვითონ გამოჩნდება.' },
-  en: { title: 'Scan your code', cars: ['Blue truck', 'Red car', 'Yellow truck'], gate: 'Barrier camera', back: 'Back to the app',
+  en: { title: 'Scan your code', cars: ['Blue truck', 'Red car', 'Yellow truck'], gate: 'One camera for both', in: 'Entry camera', out: 'Exit camera', back: 'Back to the app',
     wifi: 'Join the same Wi-Fi as the laptop.', hot: 'Join the laptop\'s Mobile hotspot.',
     scan: 'Scan the code with the camera.', warn: 'On the warning choose “Advanced → Proceed”.',
     none: 'The laptop has no network. Join a Wi-Fi or turn on Mobile hotspot; the code appears by itself.',
     down: 'The server does not answer. Run start.bat; the code appears by itself.' }
 }[LANG];
 document.documentElement.lang = LANG;
-$('title').textContent = T.title; $('tGate').textContent = T.gate; $('back').textContent = T.back;
+$('title').textContent = T.title; $('tGate').textContent = T.gate; $('tIn').textContent = T.in; $('tOut').textContent = T.out; $('back').textContent = T.back;
 
 function draw(id, text) {
   const q = new QRCode(-1, 0);                          // the smallest size that fits, error correction M
@@ -73,8 +75,7 @@ async function look() {
     if (ok) {
       $('codes').innerHTML = p.drivers.map(d => `<div class="code"><h2 id="n${d.id}"></h2><div class="car">${T.cars[d.id - 1]}</div><div id="q${d.id}"></div></div>`).join('');
       for (const d of p.drivers) { $('n' + d.id).textContent = d.name; draw('q' + d.id, `${p.url}/?u=${d.id}`); }
-      draw('qGate', p.url + '/gate');
-      $('uGate').textContent = p.url + '/gate';
+      draw('qGate', p.url + '/gate'); draw('qIn', p.url + '/gate?mode=enter'); draw('qOut', p.url + '/gate?mode=exit');
       $('steps').innerHTML = [p.hotspot ? T.hot : T.wifi, T.scan, T.warn].map(s => `<li>${s}</li>`).join('');
     } else $('off').textContent = p.down ? T.down : T.none;
   }

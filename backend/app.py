@@ -27,6 +27,7 @@ import search
 import simulate
 import uncertainty
 import vision
+from barrier import Barrier
 from clock import SimClock
 
 STATIC = os.path.join(os.path.dirname(__file__), "..", "static")
@@ -226,6 +227,14 @@ _lane_n = 0
 ai_last = {}
 
 
+# The printed barrier on the USB (backend/barrier.py). Off here: only the started server opens a port, never a test.
+barrier = Barrier("off")
+# Two camera phones stand close to each other: the exit camera must not charge a car that is just driving in.
+PASSAGE_S = 10             # real seconds
+passed = {}                # plate -> (enter | exit, until when the camera of the other direction ignores it)
+AGAIN_S, AGAIN_FAILED_S = 120, 600       # how long the guard may raise the barrier again (longer if the order failed)
+
+
 def ai_did(part, **what):
     ai_last[part] = {**what, "t": clock.now()}
 
@@ -251,7 +260,16 @@ def at_gate(kind, result, by):
         u = conn.execute("SELECT guest_name AS name FROM bookings WHERE plate=? AND created_by='admin' ORDER BY id DESC LIMIT 1", (result.get("plate"),)).fetchone()
     lanes[kind] = {**result, "kind": kind, "n": _lane_n, "at": clock.now(), "real": time.time(), "by": by,
                    "name": u["name"] if u else result.get("guest")}
+    if result.get("open") is True:                          # the only place that moves the real barrier; the payment is stored by now
+        passed[result.get("plate")] = (kind, time.monotonic() + PASSAGE_S)
+        lanes[kind]["order"] = barrier.raise_it()
     return result
+
+
+def require_barrier():
+    """The real barrier got lost: nobody drives in and nobody pays until it is back, or the guard goes on without it."""
+    if barrier.lost():
+        raise parking.ParkingError("gate_offline")
 
 
 def lane_waits(plate=None):
@@ -264,6 +282,7 @@ def clear_lanes():
     global _seen_until
     _seen_until = clock.now()                  # another day begins: nothing to catch up with
     lanes.update(enter={}, exit={})
+    passed.clear()
     ai_last.clear()
     search.last = None
 
@@ -429,7 +448,7 @@ def state(user_id, role="admin"):
             "prices_today": [r for r in price_rows if r["day"] == today_key],
             "prices_tomorrow": [r for r in price_rows if r["day"] == tomorrow_key],
             "calls": open_calls(), "my_call": (conn.execute("SELECT ts FROM calls WHERE user_id=? AND closed_at IS NULL", (user_id,)).fetchone() or [None])[0],
-            "cases": disputes.cases(conn), "ai": ai_card() if role in ("guard", "admin") else None,
+            "cases": disputes.cases(conn), "barrier": barrier.status(), "ai": ai_card() if role in ("guard", "admin") else None,
             "parked_list": [{**{k: r[k] for k in ("plate", "spot_id", "arrived_at", "created_by", "guest_name")},
                              "name": names.get(r["user_id"]) or r["guest_name"], "app_user": r["user_id"] is not None,
                              "cash_chosen": bool(r["cash_chosen"]), **{k: v for k, v in parking.bill(conn, r, now, price_at).items() if k in ("due", "minutes", "free", "paid")}}
@@ -455,7 +474,7 @@ def driver_view(s, user_id):
     reliability, balances, promises or the journal, so it cannot show (or leak) them. The first names stay
     only because the demo switches between drivers without a login."""
     hidden = ("promises", "events", "holds", "arrivals", "parked_list", "revenue", "opt", "expected_arrivals", "cases", "calls",
-              "lanes", "moves", "cash", "ai")
+              "lanes", "moves", "cash", "ai", "barrier")
     s = {k: v for k, v in s.items() if k not in hidden}
     s["spots"] = [{k: v for k, v in x.items() if k not in ("plate", "leave_declared")} for x in s["spots"]]
     s["users"] = [u if u["id"] == user_id else {k: u[k] for k in ("id", "name")} for u in s["users"]]
@@ -882,6 +901,7 @@ def api_guard_saw():
 
 def enter_gate(conn, now, plate, confidence=None, confirmed=False, by="guard"):
     """The entrance: opens for a booking; otherwise the guard sees which spot the car would get."""
+    require_barrier()
     r = {"plate": plate, **parking.gate_enter(conn, now, plate, confidence, confirmed)}
     if r.get("reason") in ("no_booking", "promise_wait"):
         r["suggest"] = parking.suggest_for(conn, plate)
@@ -889,6 +909,8 @@ def enter_gate(conn, now, plate, confidence=None, confirmed=False, by="guard"):
 
 
 def exit_gate(conn, now, plate, pay=None, amount=None, quote=False, by="guard"):
+    if not quote:
+        require_barrier()
     r = parking.gate_exit(conn, now, plate, pay, amount, quote)
     if r["open"] and not quote and pay != "sim":           # a real visit has ended: the stay model learns from it at once
         before = models.real
@@ -929,6 +951,31 @@ def api_clear():
         raise parking.ParkingError("bad_input", field="kind")
     with lock:
         at_gate(kind, {"open": False, "reason": "cleared"}, "guard")
+    return jsonify({"ok": True})
+
+
+@app.post("/api/gate/again")
+def api_again():
+    """The real barrier did not move, or closed too early: raise it once more, only for the car that was let through."""
+    kind = body().get("kind")
+    if kind not in lanes:
+        raise parking.ParkingError("bad_input", field="kind")
+    with lock:
+        x = lanes[kind]
+        last = barrier.last or {}
+        failed = x.get("order") is not None and last == {"id": x["order"], "state": "failed"}
+        if x.get("open") is not True or time.time() - x["real"] > (AGAIN_FAILED_S if failed else AGAIN_S):
+            raise parking.ParkingError("not_let_through")
+        require_barrier()
+        x["order"] = barrier.raise_it()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/gate/virtual")
+def api_virtual():
+    """The guard goes on without the real barrier (on), or uses it again (off)."""
+    with lock:
+        barrier.virtual = body().get("on") is True
     return jsonify({"ok": True})
 
 
@@ -1014,6 +1061,9 @@ def api_camera():
     # gate once the same car has been seen in a row (no log spam, one decision per car)
     if seen["plate"] and b.get("act", True):
         with lock:
+            way, until = passed.get(seen["plate"], (None, 0))
+            if b.get("paired") is True and way not in (None, "exit" if b.get("gate") == "exit" else "enter") and time.monotonic() < until:
+                return jsonify({**out, "passing": True})
             now = catch_up()
             if b.get("gate") == "exit":
                 if seen["confidence"] >= parking.CAMERA_THRESHOLD:
@@ -1045,7 +1095,7 @@ def api_topup():
         if not lane_waits(plate):
             return {}
         # the guard was only looking at the bill: show the new balance, the car may still be on its spot
-        return {"gate": exit_gate(conn, now, plate, quote=bool(lanes["exit"].get("quote")), by="app")}
+        return {"gate": exit_gate(conn, now, plate, quote=bool(lanes["exit"].get("quote")) or barrier.lost(), by="app")}
     return run(topup)
 
 
@@ -1078,6 +1128,7 @@ def api_register():
     b = body()
 
     def register(conn, now, *args):
+        require_barrier()
         r = parking.guard_register(conn, now, *args)
         at_gate("enter", {**r, "by_guard": True}, "guard")
         return r
@@ -1349,6 +1400,8 @@ if __name__ == "__main__":
         if running():                               # started already: only show the page
             time.sleep(2)
             sys.exit()
+    barrier = Barrier(os.environ.get("CU_GATE_PORT", "auto"))
+    barrier.start()
     # HTTPS on 5443: phones may use the camera only over HTTPS
     make_cert.ensure(make_cert.phone_ip())
     pem = [os.path.join(make_cert.OUT, name) for name in ("cert.pem", "key.pem")]
