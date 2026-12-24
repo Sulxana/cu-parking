@@ -74,7 +74,7 @@ def test_full_booking_flow_charges_balance(c):
     out = c.post("/api/gate/exit", json={"plate": "AA-001-AA"}).get_json()["result"]
     assert out["open"] and out["total"] > 0
     me = [u for u in c.get("/api/state?role=admin").get_json()["users"] if u["id"] == 1][0]
-    assert me["balance"] == pytest.approx(20 - out["total"], abs=0.01)
+    assert me["balance"] == pytest.approx(10 - out["total"], abs=0.01)
 
 
 def test_one_active_booking_per_driver(c):

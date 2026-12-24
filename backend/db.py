@@ -69,9 +69,9 @@ CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 SCHEMA_VERSION = 11   # bump when the schema or demo users change: the demo database is rebuilt
 
 DEMO_USERS = [  # fictional demo drivers; plates match the toy cars; balance in GEL (simulated)
-    (1, "ჟიური N1", "student", "AA-001-AA", 0, 20.0),
-    (2, "ჟიური N2", "student", "BB-002-BB", 0, 20.0),
-    (3, "ჟიური N3", "staff", "CC-003-CC", 0, 20.0),
+    (1, "ჟიური N1", "student", "AA-001-AA", 0, 10.0),
+    (2, "ჟიური N2", "student", "BB-002-BB", 0, 10.0),
+    (3, "ჟიური N3", "staff", "CC-003-CC", 0, 10.0),
     (4, "ანა", "student", "DD-004-DD", 1, 20.0),
     (5, "რექტორატი", "vip", "VV-100-VV", 0, 0.0),
     (6, "ლუკა", "student", "LL-006-LL", 0, 1.0),

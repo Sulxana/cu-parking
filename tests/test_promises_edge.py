@@ -236,7 +236,7 @@ def test_guard_entry_replaces_a_waiting_promise(c):
     g = c.post("/api/guard/register", json={"plate": "BB-002-BB"}).get_json()["result"]
     assert g["open"] and g["kind"] == "no_phone"
     old = A.conn.execute("SELECT * FROM bookings WHERE user_id=2 AND kind='promise'").fetchone()
-    assert old["status"] == "cancelled" and old["hold_cost"] == 0 and balance(2) == 20
+    assert old["status"] == "cancelled" and old["hold_cost"] == 0 and balance(2) == 10
     jump(c, 30)                                          # past the old T-15
     assert my(c, 2)["status"] == "parked"
     assert [(b["status"], b["spot_id"]) for b in active("BB-002-BB")] == [("parked", g["spot"])]
