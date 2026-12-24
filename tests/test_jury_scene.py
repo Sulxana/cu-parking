@@ -21,11 +21,14 @@ def state(c, user, role="driver"):
 
 
 @pytest.mark.parametrize("third,leaves", [(3, 1), (3, 2), (1, 2), (2, 3)])
-@pytest.mark.parametrize("pause", [0, 30, 75, 580])
-def test_the_spot_of_the_jury_car_that_leaves_goes_to_the_third(c, third, leaves, pause):
-    """pause: demo minutes that pass (at x10: up to 9 real minutes; the last one is 20:00) before the third driver asks."""
+@pytest.mark.parametrize("wait,pause", [(0, 0), (0, 30), (0, 75), (580, 0), (1860, 0)])
+def test_the_spot_of_the_jury_car_that_leaves_goes_to_the_third(c, third, leaves, wait, pause):
+    """pause: demo minutes that pass (at x10: up to 9 real minutes) before the third driver asks.
+    wait: the scene stood untouched before anybody came: until 20:00, until the next day."""
     assert c.post("/api/admin/demo", json={"jury": True}).get_json()["ok"]
     c.post("/api/admin/clock", json={"speed": 1})
+    if wait:
+        c.post("/api/admin/clock", json={"jump": wait})
     s = state(c, third)
     assert s["free_for_me"] == 2 and {x["id"] for x in s["spots"] if x["status"] == "free"} >= {"B10", "D6"}
     for u in [u for u in CARS if u != third]:
